@@ -47,7 +47,7 @@ SET onset_date= CAST(value_datetime AS date);
 -- general_seizure_type
 UPDATE epilepsy_export s
 SET general_seizure_type =(
-SELECT group_concat(distinct value_coded_name(o.obs_id,'en') separator ' | ')
+SELECT group_concat(distinct value_coded_name(o.obs_id,'en') order by value_coded_name(o.obs_id,'en') separator ' | ')
 FROM obs o
 WHERE o.encounter_id =s.encounter_id
 AND o.concept_id = concept_from_mapping('PIH','12400')
@@ -71,7 +71,7 @@ SET next_appointment= CAST(value_datetime AS date);
 -- medications
 UPDATE epilepsy_export s
 SET medications =(
-SELECT group_concat(distinct drugName(o.value_drug) separator ' | ')
+SELECT group_concat(distinct drugName(o.value_drug) order by drugName(o.value_drug) separator ' | ')
 FROM obs o
 WHERE o.encounter_id =s.encounter_id
 AND o.concept_id = concept_from_mapping('PIH','10634')
