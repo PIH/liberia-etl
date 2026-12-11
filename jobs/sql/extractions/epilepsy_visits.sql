@@ -39,9 +39,12 @@ AND voided = 0;
 
 -- onset date
 UPDATE epilepsy_export s INNER JOIN obs o
-ON o.encounter_id =s.encounter_id
-AND o.concept_id = concept_from_mapping('PIH','7538')
-AND o.voided =0
+ON o.obs_id =
+   (SELECT o2.obs_id FROM obs o2
+    WHERE o2.encounter_id = s.encounter_id
+    AND o2.concept_id = concept_from_mapping('PIH','7538')
+    AND o2.voided = 0
+    ORDER BY o2.obs_datetime DESC, o2.obs_id DESC LIMIT 1)
 SET onset_date= CAST(value_datetime AS date);
 
 -- general_seizure_type
@@ -56,16 +59,22 @@ AND o.voided =0
 
 -- disposition
 UPDATE epilepsy_export s INNER JOIN obs o
-ON o.encounter_id =s.encounter_id
-AND o.concept_id = concept_from_mapping('PIH','8620')
-AND o.voided =0
+ON o.obs_id =
+   (SELECT o2.obs_id FROM obs o2
+    WHERE o2.encounter_id = s.encounter_id
+    AND o2.concept_id = concept_from_mapping('PIH','8620')
+    AND o2.voided = 0
+    ORDER BY o2.obs_datetime DESC, o2.obs_id DESC LIMIT 1)
 SET disposition= value_coded_name(o.obs_id,'en');
 
 -- next appointment date
 UPDATE epilepsy_export s INNER JOIN obs o
-ON o.encounter_id =s.encounter_id
-AND o.concept_id = concept_from_mapping('PIH','5096')
-AND o.voided =0
+ON o.obs_id =
+   (SELECT o2.obs_id FROM obs o2
+    WHERE o2.encounter_id = s.encounter_id
+    AND o2.concept_id = concept_from_mapping('PIH','5096')
+    AND o2.voided = 0
+    ORDER BY o2.obs_datetime DESC, o2.obs_id DESC LIMIT 1)
 SET next_appointment= CAST(value_datetime AS date);
 
 -- medications
@@ -78,53 +87,25 @@ AND o.concept_id = concept_from_mapping('PIH','10634')
 AND o.voided =0
 );
 
-DROP TEMPORARY TABLE IF EXISTS temp_encounter_index_asc;
-CREATE TEMPORARY TABLE temp_encounter_index_asc
-(
-    SELECT
-            patient_id,
-            encounter_id,
-            encounter_datetime,
-            index_asc
-FROM (SELECT
-            @r:= IF(@u = patient_id, @r + 1,1) index_asc,
-            patient_id,
-            encounter_datetime,
-            encounter_id,
-            @u:= patient_id
-      FROM epilepsy_export,
-                    (SELECT @r:= 1) AS r,
-                    (SELECT @u:= 0) AS u
-            ORDER BY patient_id ASC, encounter_datetime ASC, encounter_id ASC
-        ) index_asc );
+-- index_asc / index_desc = 1 + the number of the patient's encounters that come before it in that order,
+-- counted against a copy (a temporary table can't be opened twice in one statement)
+DROP TEMPORARY TABLE IF EXISTS temp_encounter_index_order;
+CREATE TEMPORARY TABLE temp_encounter_index_order (INDEX (patient_id, encounter_datetime, encounter_id))
+SELECT patient_id, encounter_datetime, encounter_id FROM epilepsy_export;
 
 UPDATE epilepsy_export t
-INNER JOIN temp_encounter_index_asc tsia ON tsia.patient_id = t.patient_id AND tsia.encounter_id = t.encounter_id
-SET t.index_asc = tsia.index_asc;
-
-DROP TEMPORARY TABLE IF EXISTS temp_encounter_index_desc;
-CREATE TEMPORARY TABLE temp_encounter_index_desc
-(
-    SELECT
-            patient_id,
-            encounter_id,
-            encounter_datetime,
-            index_desc
-FROM (SELECT
-            @r:= IF(@u = patient_id, @r + 1,1) index_desc,
-            patient_id,
-            encounter_datetime,
-            encounter_id,
-            @u:= patient_id
-      FROM epilepsy_export,
-                    (SELECT @r:= 1) AS r,
-                    (SELECT @u:= 0) AS u
-            ORDER BY patient_id ASC, encounter_datetime DESC, encounter_id DESC
-        ) index_desc );
+SET t.index_asc =
+    (SELECT count(*) FROM temp_encounter_index_order c
+     WHERE c.patient_id = t.patient_id
+       AND (c.encounter_datetime < t.encounter_datetime
+            OR (c.encounter_datetime = t.encounter_datetime AND c.encounter_id < t.encounter_id))) + 1;
 
 UPDATE epilepsy_export t
-INNER JOIN temp_encounter_index_desc tsia ON tsia.patient_id = t.patient_id AND tsia.encounter_id = t.encounter_id
-SET t.index_desc = tsia.index_desc;
+SET t.index_desc =
+    (SELECT count(*) FROM temp_encounter_index_order c
+     WHERE c.patient_id = t.patient_id
+       AND (c.encounter_datetime > t.encounter_datetime
+            OR (c.encounter_datetime = t.encounter_datetime AND c.encounter_id > t.encounter_id))) + 1;
 
 SELECT
     concat(@partition,"-",patient_id) patient_id,
