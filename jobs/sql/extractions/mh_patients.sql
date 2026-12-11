@@ -155,7 +155,7 @@ where concept_set  = @mh_diagnoses);
 set @diagnosis = concept_from_mapping('PIH','3064');
 update temp_mh_patients t
 inner join
- (select o.person_id, group_concat(distinct concept_name(o.value_coded, @locale)) dxs
+ (select o.person_id, group_concat(distinct concept_name(o.value_coded, @locale) order by concept_name(o.value_coded, @locale)) dxs
 from obs o
 inner join temp_mh_dx_set s on s.concept_id = o.value_coded
 where o.concept_id =@diagnosis and o.voided = 0
