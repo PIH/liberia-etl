@@ -155,60 +155,25 @@ SET tmhv.result_of_suicide_risk_evaluation = CONCEPT_NAME(o.value_coded, 'en');
 UPDATE temp_mh_visits tmhv
 SET tmhv.counselling_plan = obs_value_text_from_temp(encounter_id, 'PIH', '14479');
 
-drop temporary table if exists temp_mh_visits_index_asc;
-CREATE TEMPORARY TABLE temp_mh_visits_index_asc
-(
-    SELECT
-            visits_id,
-            patient_id,
-            encounter_id,
-            encounter_date,
-            index_asc
-FROM (SELECT
-            @r:= IF(@u = patient_id, @r + 1,1) index_asc,
-            encounter_id,
-            encounter_date,
-            visits_id,
-            patient_id,
-            @u:= patient_id
-      FROM temp_mh_visits tm,
-                    (SELECT @r:= 1) AS r,
-                    (SELECT @u:= 0) AS u
-            ORDER BY patient_id, encounter_date, encounter_id ASC
-        ) index_ascending );
-
-CREATE INDEX tvia_e ON temp_mh_visits_index_asc(encounter_id);
-update temp_mh_visits tmhv
-inner join temp_mh_visits_index_asc tvia on tmhv.visits_id = tvia.visits_id
-set tmhv.index_asc = tvia.index_asc;
-
-drop temporary table if exists temp_mh_visits_index_desc;
-CREATE TEMPORARY TABLE temp_mh_visits_index_desc
-(
-    SELECT
-            visits_id,
-            patient_id,
-            encounter_id,
-            encounter_date,
-            index_desc
-FROM (SELECT
-            @r:= IF(@u = patient_id, @r + 1,1) index_desc,
-            encounter_date,
-            encounter_id,
-            patient_id,
-            visits_id,
-            @u:= patient_id
-      FROM temp_mh_visits,
-                    (SELECT @r:= 1) AS r,
-                    (SELECT @u:= 0) AS u
-            ORDER BY patient_id desc, encounter_date DESC, encounter_id desc
-        ) index_descending );
-
-CREATE INDEX tvid_e ON temp_mh_visits_index_desc(encounter_id);
+-- index_asc / index_desc = 1 + the number of the patient's visits that come before it in that order,
+-- counted against a copy (a temporary table can't be opened twice in one statement)
+drop temporary table if exists temp_mh_visits_index_order;
+CREATE TEMPORARY TABLE temp_mh_visits_index_order (index (patient_id, encounter_date, encounter_id))
+SELECT patient_id, encounter_date, encounter_id FROM temp_mh_visits;
 
 update temp_mh_visits tmhv
-inner join temp_mh_visits_index_desc tvid on tmhv.visits_id = tvid.visits_id
-set tmhv.index_desc = tvid.index_desc;
+set tmhv.index_asc =
+    (select count(*) from temp_mh_visits_index_order c
+     where c.patient_id = tmhv.patient_id
+       and (c.encounter_date < tmhv.encounter_date
+            or (c.encounter_date = tmhv.encounter_date and c.encounter_id < tmhv.encounter_id))) + 1;
+
+update temp_mh_visits tmhv
+set tmhv.index_desc =
+    (select count(*) from temp_mh_visits_index_order c
+     where c.patient_id = tmhv.patient_id
+       and (c.encounter_date > tmhv.encounter_date
+            or (c.encounter_date = tmhv.encounter_date and c.encounter_id > tmhv.encounter_id))) + 1;
 
 update temp_mh_visits tmhv
 set tmhv.ms_mood = obs_value_coded_list_from_temp(encounter_id, 'PIH','14131','en');

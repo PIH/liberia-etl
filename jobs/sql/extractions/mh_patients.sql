@@ -38,7 +38,9 @@ SELECT
     date_completed,
 	concept_name(outcome_concept_id, 'en')
 FROM patient_program
-WHERE program_id = @program_id AND voided = 0;
+WHERE program_id = @program_id AND voided = 0
+-- enrollment_id follows patient_program_id: the index numbering below breaks ties on it.
+ORDER BY patient_program_id;
 
 
 set @mh_identifier = '23507d1e-4f22-11ea-9717-645d86728797'; -- mental health patient assign number
@@ -67,55 +69,28 @@ SELECT o.person_id, o.obs_id , o.obs_group_id , o.obs_datetime ,o.date_created ,
 FROM temp_encounter te  INNER JOIN  obs o ON te.encounter_id=o.encounter_id
 WHERE o.voided =0;
 
-drop temporary table if exists temp_mh_patients_index_asc;
-CREATE TEMPORARY TABLE temp_mh_patients_index_asc
-(
-    SELECT
-			enrollment_id,
-            patient_id,
-            date_enrolled,
-            index_asc
-FROM (SELECT
-            @r:= IF(@u = patient_id, @r + 1,1) index_asc,
-            enrollment_id,
-            date_enrolled,
-            patient_id,
-            @u:= patient_id
-      FROM temp_mh_patients tmp,
-                    (SELECT @r:= 1) AS r,
-                    (SELECT @u:= 0) AS u
-            ORDER BY patient_id, date_enrolled ASC
-        ) index_ascending );
+-- index_asc / index_desc = 1 + the number of the patient's enrollments that come before it by date_enrolled
+-- (a missing date first in ascending order), then enrollment_id; counted against a copy
+-- (a temporary table can't be opened twice in one statement)
+drop temporary table if exists temp_mh_patients_index_order;
+CREATE TEMPORARY TABLE temp_mh_patients_index_order (index (patient_id, date_enrolled, enrollment_id))
+SELECT patient_id, date_enrolled, enrollment_id FROM temp_mh_patients;
 
-CREATE INDEX tmhia ON temp_mh_patients_index_asc(patient_id);
 update temp_mh_patients tmhp
-inner join temp_mh_patients_index_asc tmhia on tmhp.enrollment_id = tmhia.enrollment_id
-set tmhp.index_asc = tmhia.index_asc;
+set tmhp.index_asc =
+    (select count(*) from temp_mh_patients_index_order c
+     where c.patient_id = tmhp.patient_id
+       and (ifnull(c.date_enrolled, '1000-01-01') < ifnull(tmhp.date_enrolled, '1000-01-01')
+            or (ifnull(c.date_enrolled, '1000-01-01') = ifnull(tmhp.date_enrolled, '1000-01-01')
+                and c.enrollment_id < tmhp.enrollment_id))) + 1;
 
-drop temporary table if exists temp_mh_patients_index_desc;
-CREATE TEMPORARY TABLE temp_mh_patients_index_desc
-(
-    SELECT
-			enrollment_id,
-            patient_id,
-            date_enrolled,
-            index_desc
-FROM (SELECT
-            @r:= IF(@u = patient_id, @r + 1,1) index_desc,
-            enrollment_id,
-            date_enrolled,
-            patient_id,
-            @u:= patient_id
-      FROM temp_mh_patients tmp,
-                    (SELECT @r:= 1) AS r,
-                    (SELECT @u:= 0) AS u
-            ORDER BY patient_id DESC, date_enrolled DESC
-        ) index_descending );
-
-CREATE INDEX tmhia ON temp_mh_patients_index_desc(patient_id);
 update temp_mh_patients tmhp
-inner join temp_mh_patients_index_desc tmhia on tmhp.enrollment_id = tmhia.enrollment_id
-set tmhp.index_desc = tmhia.index_desc;
+set tmhp.index_desc =
+    (select count(*) from temp_mh_patients_index_order c
+     where c.patient_id = tmhp.patient_id
+       and (ifnull(c.date_enrolled, '1000-01-01') > ifnull(tmhp.date_enrolled, '1000-01-01')
+            or (ifnull(c.date_enrolled, '1000-01-01') = ifnull(tmhp.date_enrolled, '1000-01-01')
+                and c.enrollment_id > tmhp.enrollment_id))) + 1;
 
 UPDATE temp_mh_patients tmh
 SET
@@ -155,7 +130,7 @@ where concept_set  = @mh_diagnoses);
 set @diagnosis = concept_from_mapping('PIH','3064');
 update temp_mh_patients t
 inner join
- (select o.person_id, group_concat(distinct concept_name(o.value_coded, @locale)) dxs
+ (select o.person_id, group_concat(distinct concept_name(o.value_coded, @locale) order by concept_name(o.value_coded, @locale)) dxs
 from obs o
 inner join temp_mh_dx_set s on s.concept_id = o.value_coded
 where o.concept_id =@diagnosis and o.voided = 0
