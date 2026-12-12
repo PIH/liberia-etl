@@ -38,7 +38,9 @@ SELECT
     date_completed,
 	concept_name(outcome_concept_id, 'en')
 FROM patient_program
-WHERE program_id = @program_id AND voided = 0;
+WHERE program_id = @program_id AND voided = 0
+-- enrollment_id follows patient_program_id: the index numbering below breaks ties on it.
+ORDER BY patient_program_id;
 
 
 set @mh_identifier = '23507d1e-4f22-11ea-9717-645d86728797'; -- mental health patient assign number
