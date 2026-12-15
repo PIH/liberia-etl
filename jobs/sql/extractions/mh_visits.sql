@@ -73,20 +73,28 @@ WHERE o.voided =0;
 create index temp_obs_ci on temp_obs(concept_id);
 create index temp_obs_ci_ei on temp_obs(encounter_id,concept_id);
 
+-- each question's latest obs in the encounter (highest obs_id), so the UPDATE joins below match one row (P10)
+DROP TEMPORARY TABLE IF EXISTS temp_obs_latest;
+create temporary table temp_obs_latest (obs_id int primary key)
+select max(obs_id) as obs_id from temp_obs group by encounter_id, concept_id;
+
 update temp_mh_visits tmhv set emr_id = patient_identifier(patient_id, @identifier_type);
 
 UPDATE temp_mh_visits tmhv
 INNER JOIN temp_obs o ON tmhv.encounter_id = o.encounter_id
+INNER JOIN temp_obs_latest l ON l.obs_id = o.obs_id
 AND o.concept_id = CONCEPT_FROM_MAPPING('PIH', '2546')
 SET tmhv.illicit_drugs_use = CONCEPT_NAME(value_coded, 'en');
 
 UPDATE temp_mh_visits tmhv
 INNER JOIN temp_obs o ON tmhv.encounter_id = o.encounter_id
+INNER JOIN temp_obs_latest l ON l.obs_id = o.obs_id
 AND o.concept_id = CONCEPT_FROM_MAPPING('PIH', '1552')
 SET tmhv.alcohol_use = CONCEPT_NAME(value_coded, 'en');
 
 UPDATE temp_mh_visits tmhv
 INNER JOIN temp_obs o ON tmhv.encounter_id = o.encounter_id
+INNER JOIN temp_obs_latest l ON l.obs_id = o.obs_id
 AND o.concept_id = CONCEPT_FROM_MAPPING('PIH', '2545')
 SET tmhv.tobacco = CONCEPT_NAME(value_coded, 'en');
 
@@ -107,11 +115,13 @@ SET tmhv.cgi = obs_value_numeric_from_temp(encounter_id,'PIH', '14670');
 
 UPDATE temp_mh_visits tmhv
 INNER JOIN temp_obs o ON tmhv.encounter_id = o.encounter_id
+INNER JOIN temp_obs_latest l ON l.obs_id = o.obs_id
 AND o.concept_id = CONCEPT_FROM_MAPPING('PIH', '10633')
 SET tmhv.suicidal_ideation = CONCEPT_NAME(o.value_coded, 'en');
 
 UPDATE temp_mh_visits tmhv
 INNER JOIN temp_obs o ON tmhv.encounter_id = o.encounter_id
+INNER JOIN temp_obs_latest l ON l.obs_id = o.obs_id
 AND o.concept_id = CONCEPT_FROM_MAPPING('PIH', '14108')
 SET tmhv.homicidal_ideation = CONCEPT_NAME(o.value_coded, 'en');
 
@@ -120,36 +130,43 @@ update temp_mh_visits set user_entered = encounter_creator(encounter_id);
 
 UPDATE temp_mh_visits tmhv
 INNER JOIN temp_obs o ON tmhv.encounter_id = o.encounter_id
+INNER JOIN temp_obs_latest l ON l.obs_id = o.obs_id
 AND o.concept_id = CONCEPT_FROM_MAPPING('PIH', '14271')
 SET tmhv.cf_concentration = CONCEPT_NAME(o.value_coded, 'en');
 
 UPDATE temp_mh_visits tmhv
 INNER JOIN temp_obs o ON tmhv.encounter_id = o.encounter_id
+INNER JOIN temp_obs_latest l ON l.obs_id = o.obs_id
 AND o.concept_id = CONCEPT_FROM_MAPPING('PIH', '10589')
 SET tmhv.whodas_score = o.value_numeric;
 
 UPDATE temp_mh_visits tmhv
 INNER JOIN temp_obs o ON tmhv.encounter_id = o.encounter_id
+INNER JOIN temp_obs_latest l ON l.obs_id = o.obs_id
 AND o.concept_id = CONCEPT_FROM_MAPPING('PIH', '14272')
 SET tmhv.cf_memory = CONCEPT_NAME(o.value_coded, 'en');
 
 UPDATE temp_mh_visits tmhv
 INNER JOIN temp_obs o ON tmhv.encounter_id = o.encounter_id
+INNER JOIN temp_obs_latest l ON l.obs_id = o.obs_id
 AND o.concept_id = CONCEPT_FROM_MAPPING('PIH', '14110')
 SET tmhv.cf_judgement = CONCEPT_NAME(o.value_coded, 'en');
 
 UPDATE temp_mh_visits tmhv
 INNER JOIN temp_obs o ON tmhv.encounter_id = o.encounter_id
+INNER JOIN temp_obs_latest l ON l.obs_id = o.obs_id
 AND o.concept_id = CONCEPT_FROM_MAPPING('PIH', '14109')
 SET tmhv.cf_insight = CONCEPT_NAME(o.value_coded, 'en');
 
 UPDATE temp_mh_visits tmhv
 INNER JOIN temp_obs o ON tmhv.encounter_id = o.encounter_id
+INNER JOIN temp_obs_latest l ON l.obs_id = o.obs_id
 AND o.concept_id = CONCEPT_FROM_MAPPING('PIH', '10648')
 SET tmhv.suicidality_screening = value_coded_as_boolean(o.obs_id);
 
 UPDATE temp_mh_visits tmhv
 INNER JOIN temp_obs o ON tmhv.encounter_id = o.encounter_id
+INNER JOIN temp_obs_latest l ON l.obs_id = o.obs_id
 AND o.concept_id = CONCEPT_FROM_MAPPING('PIH', '12376')
 SET tmhv.result_of_suicide_risk_evaluation = CONCEPT_NAME(o.value_coded, 'en');
 
