@@ -26,6 +26,7 @@ where uuid in (
 	);
 
 drop temporary table if exists temp_warnings;
+-- data_warning_id is output: every insert below orders its rows (P1)
 create temporary table temp_warnings
 (
 data_warning_id int(11) NOT NULL AUTO_INCREMENT,
@@ -166,7 +167,8 @@ set t.encounter_datetime = e.encounter_datetime;
 
 insert into temp_warnings (patient_id,datetime_entered, encounter_id, encounter_datetime, creator, warning_type, event_type, other_details)
 select patient_id,datetime_entered, encounter_id, encounter_datetime, creator, warning_type, 'patient registration', other_details
-from temp_reg;
+from temp_reg
+order by patient_id, warning_type, other_details;
 
 -- --------------------------------------------------------- visits no encounters
 insert into temp_warnings (warning_type, event_type, patient_id, visit_id, creator, datetime_entered, visit_date_started, visit_date_stopped)
@@ -175,7 +177,8 @@ where v.voided = 0
 and not exists
 	(select 1 from encounter e
 	where e.visit_id = v.visit_id
-	and e.voided = 0);
+	and e.voided = 0)
+order by v.visit_id;
 
 -- --------------------------------------------------------- encounters with no obs (and no orders)
 insert into temp_warnings (warning_type, event_type, encounter_id, encounter_datetime, datetime_entered, patient_id, visit_id, creator, visit_date_started, visit_date_stopped)
@@ -194,13 +197,15 @@ and not exists
 and not exists
 	(select 1 from orders od
 	where e.encounter_id = od.encounter_id
-	and od.voided = 0);
+	and od.voided = 0)
+order by e.encounter_id;
 
 -- --------------------------------------------------------- visits > 10 days
 insert into temp_warnings (warning_type, event_type, patient_id, visit_id, creator, datetime_entered, visit_date_started, visit_date_stopped)
 select 'visit > 10 days', 'patient_visit', patient_id, visit_id, creator, date_created, date_started, date_stopped  from visit v
 where v.voided = 0
-and datediff(coalesce(date_stopped, now()), date_started) > 10;
+and datediff(coalesce(date_stopped, now()), date_started) > 10
+order by v.visit_id;
 
 -- --------------------------------------------------------- age at encounter > 105
 drop temporary table if exists temp_latest_encounter;
@@ -220,7 +225,8 @@ from person p
 inner join temp_latest_encounter le on le.patient_id = p.person_id
 inner join encounter e on e.patient_id = le.patient_id and e.encounter_datetime = le.latest_datetime and e.voided = 0
 where timestampdiff(YEAR, p.birthdate, le.latest_datetime) > 105
-group by p.person_id, p.date_created, p.creator, le.latest_datetime, p.birthdate;
+group by p.person_id, p.date_created, p.creator, le.latest_datetime, p.birthdate
+order by p.person_id;
 
 -- --------------------------------------------------------- invalid encounters for male (LIB-435)
 insert into temp_warnings (event_type, warning_type, patient_id, datetime_entered, creator, encounter_id, encounter_datetime)
@@ -231,7 +237,8 @@ inner join encounter e on p.person_id = e.patient_id
 	and e.voided = 0
 inner join encounter_type et on et.encounter_type_id = e.encounter_type
 where p.voided = 0
-and p.gender = 'M';
+and p.gender = 'M'
+order by e.encounter_id;
 
 -- --------------------------------------------------------- overlapping program enrollments (LIB-435)
 insert into temp_warnings (warning_type, event_type, event_datetime, patient_id, patient_program_id, datetime_entered, creator, other_details)
@@ -247,7 +254,8 @@ inner join patient_program pp2 on pp2.voided = 0
 	and pp2.patient_program_id <> pp.patient_program_id
 	and pp.date_enrolled < pp2.date_enrolled
 	and ifnull(pp.date_completed, '9999-12-31') > pp2.date_enrolled
-where pp.voided = 0;
+where pp.voided = 0
+order by pp.patient_program_id, pp2.patient_program_id;
 
 -- --------------------------------------------------------- MH enrollment with blank mh_mrn (LIB-436)
 -- any non-voided Mental Health program enrollment where the patient has no MH patient number
@@ -261,7 +269,8 @@ select 'blank mh_mrn', 'program enrollment', pp.date_enrolled, pp.patient_id, pp
 from patient_program pp
 where pp.program_id = @mh_program_id
 and pp.voided = 0
-and patient_identifier(pp.patient_id, @mh_identifier) is null;
+and patient_identifier(pp.patient_id, @mh_identifier) is null
+order by pp.patient_program_id;
 
 -- --------------------------------------------------------- exclude voided patients (LIB-427)
 -- all_patients only includes non-voided patients (patient.voided = 0), so remove any
