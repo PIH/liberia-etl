@@ -204,8 +204,14 @@ set @contact_name = concept_from_mapping('PIH','1327');
 set @contact_number = concept_from_mapping('PIH','6194');
 
 -- first/latest encounter
-update temp_patients t set first_encounter_date = (select min(encounter_datetime) from encounter e where e.patient_id = t.patient_id);
-update temp_patients t set last_encounter_date = (select max(encounter_datetime) from encounter e where e.patient_id = t.patient_id);
+-- non-voided encounters only, grouped once (P6)
+update temp_patients t
+inner join (select patient_id, min(encounter_datetime) as first_datetime, max(encounter_datetime) as last_datetime
+	from encounter
+	where voided = 0
+	group by patient_id) e on e.patient_id = t.patient_id
+set t.first_encounter_date = e.first_datetime,
+	t.last_encounter_date = e.last_datetime;
 
 -- set last modified datetime to most recent of all the changes
 update temp_patients t set last_modified_datetime =
