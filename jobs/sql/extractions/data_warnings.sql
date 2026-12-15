@@ -61,7 +61,13 @@ other_details    text);
 insert into temp_reg (patient_id,datetime_entered, creator, warning_type, other_details)
 select patient_id,date_created, creator, 'blank emr_id', concat('site: ', @sitename)
 from patient p
-where p.voided = 0 and patient_identifier(patient_id, metadata_uuid('org.openmrs.module.emrapi', 'emr.primaryIdentifierType')) is null;
+where p.voided = 0
+and not exists -- as patient_identifier(), without a call per patient
+	(select 1 from patient_identifier i
+	inner join patient_identifier_type it on it.patient_identifier_type_id = i.identifier_type
+	where i.patient_id = p.patient_id
+	and i.voided = 0
+	and it.uuid = metadata_uuid('org.openmrs.module.emrapi', 'emr.primaryIdentifierType'));
 
 insert into temp_reg (patient_id, datetime_entered, creator, warning_type)
 select patient_id, p.date_created, p.creator, 'blank birthdate'
@@ -96,12 +102,25 @@ and not exists
 	and pa.voided = 0)
 and unknown_patient(p.patient_id) is null;
 
-insert into temp_reg (patient_id, datetime_entered, creator, warning_type)
-select patient_id, p.date_created, p.creator, 'missing country or county'
+-- each patient's preferred, latest non-voided address (as person_address_country() picks it), found once (P4)
+drop temporary table if exists temp_preferred_address;
+create temporary table temp_preferred_address (patient_id int(11), person_address_id int(11), index (patient_id));
+insert into temp_preferred_address (patient_id, person_address_id)
+select p.patient_id,
+	(select a.person_address_id from person_address a
+	where a.voided = 0 and a.person_id = p.patient_id
+	order by a.preferred desc, a.date_created desc, a.person_address_id desc limit 1)
 from patient p
+where p.voided = 0;
+
+insert into temp_reg (patient_id, datetime_entered, creator, warning_type)
+select p.patient_id, p.date_created, p.creator, 'missing country or county'
+from patient p
+inner join temp_preferred_address pa on pa.patient_id = p.patient_id
+left outer join person_address a on a.person_address_id = pa.person_address_id
 where p.voided = 0
-and (person_address_country(p.patient_id ) is null
-	or (person_address_state_province(p.patient_id) is null and  person_address_country(p.patient_id ) = 'Liberia'));
+and (a.country is null
+	or (a.state_province is null and a.country = 'Liberia'));
 
 drop temporary table if exists temp_ids;
 CREATE TEMPORARY TABLE temp_ids AS
