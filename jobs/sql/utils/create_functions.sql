@@ -391,7 +391,8 @@ BEGIN
     DECLARE  unknownPatient VARCHAR(50);
 
 	select person_id into unknownPatient from person_attribute where person_attribute_type_id = (select person_attribute_type_id from
-person_attribute_type where name = 'Unknown patient') and voided = 0 and person_id = _patient_id;
+person_attribute_type where name = 'Unknown patient') and voided = 0 and person_id = _patient_id
+order by person_attribute_id limit 1;
 
     RETURN unknownPatient;
 
