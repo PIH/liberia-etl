@@ -124,14 +124,30 @@ select person_attribute_type_id into @motherName from person_attribute_type wher
 -- person attributes
 update temp_patients t set telephone_number = person_attribute_value(patient_id,'Telephone Number');
 update temp_patients t set mothers_first_name = person_attribute_value(patient_id,'First Name of Mother');
-update temp_patients t set last_modified_attributes_datetime =
-	(select max(COALESCE(date_changed,date_created)) from person_attribute a 
-	where a.person_id = t.patient_id
-	and a.voided = 0
-	and a.person_attribute_type_id in (@telephone, @motherName));
+update temp_patients t
+inner join (select person_id, max(COALESCE(date_changed,date_created)) as last_modified
+	from person_attribute a
+	where a.voided = 0
+	and a.person_attribute_type_id in (@telephone, @motherName)
+	group by person_id) a on a.person_id = t.patient_id
+set t.last_modified_attributes_datetime = a.last_modified;
 
 -- registration encounter
-update temp_patients t set registration_encounter_id = latestEnc(patient_id,'Patient Registration',null);
+-- the latest (by encounter_datetime, then encounter_id) non-voided 'Patient Registration' encounter, as latestEnc(), grouped once (P6)
+update temp_patients t
+inner join
+	(select e.patient_id, max(e.encounter_id) as encounter_id
+	from encounter e
+	inner join encounter_type et on et.encounter_type_id = e.encounter_type and et.name = 'Patient Registration'
+	inner join
+		(select e2.patient_id, max(e2.encounter_datetime) as latest_datetime
+		from encounter e2
+		inner join encounter_type et2 on et2.encounter_type_id = e2.encounter_type and et2.name = 'Patient Registration'
+		where e2.voided = 0
+		group by e2.patient_id) l on l.patient_id = e.patient_id and l.latest_datetime = e.encounter_datetime
+	where e.voided = 0
+	group by e.patient_id) r on r.patient_id = t.patient_id
+set t.registration_encounter_id = r.encounter_id;
 create index temp_patients_pri on temp_patients(registration_encounter_id); 
 
 -- registration encounter fields
