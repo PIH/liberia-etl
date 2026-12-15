@@ -68,28 +68,44 @@ set t.gender = p.gender,
 update temp_patients t 
 set t.cause_of_death = concept_name(cause_of_death_concept_id, @locale);
 
--- name info
-update temp_patients t
-inner join person_name n on n.person_name_id =
+-- name and address: each patient's preferred, latest non-voided name and address, picked once (P4)
+drop temporary table if exists temp_patient_name_address;
+create temporary table temp_patient_name_address
+(patient_id        int,
+ person_name_id    int,
+ person_address_id int,
+ index (patient_id));
+
+insert into temp_patient_name_address (patient_id, person_name_id, person_address_id)
+select t.patient_id,
 	(select n2.person_name_id from person_name n2
 	where n2.person_id = t.patient_id
-	order by preferred desc, date_created desc, n2.person_name_id desc limit 1)
+	and n2.voided = 0
+	order by preferred desc, date_created desc, n2.person_name_id desc limit 1),
+	(select a2.person_address_id from person_address a2
+	where a2.person_id = t.patient_id
+	and a2.voided = 0
+	order by preferred desc, date_created desc, a2.person_address_id desc limit 1)
+from temp_patients t;
+
+-- name info
+update temp_patients t
+inner join temp_patient_name_address na on na.patient_id = t.patient_id
+inner join person_name n on n.person_name_id = na.person_name_id
 set t.name = n.given_name,
 	t.family_name = n.family_name,
-	t.last_modified_name_datetime = COALESCE(date_changed,date_created);
+	t.last_modified_name_datetime = COALESCE(n.date_changed,n.date_created);
 
 -- address info
 update temp_patients t
-inner join person_address a on a.person_address_id =
-	(select a2.person_address_id from person_address a2
-	where a2.person_id = t.patient_id
-	order by preferred desc, date_created desc, a2.person_address_id desc limit 1)
+inner join temp_patient_name_address na on na.patient_id = t.patient_id
+inner join person_address a on a.person_address_id = na.person_address_id
 set t.country = a.country,
 	t.county = a.state_province,
 	t.settlement = a.city_village,
 	t.district = a.county_district ,
 	t.street_address = a.address1,
-	t.last_modified_address_datetime = COALESCE(date_changed,date_created);
+	t.last_modified_address_datetime = COALESCE(a.date_changed,a.date_created);
 
 update temp_patients t
 set full_address = 
