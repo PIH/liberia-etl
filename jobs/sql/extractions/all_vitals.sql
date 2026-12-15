@@ -64,8 +64,19 @@ inner join temp_identifiers ti on ti.patient_id = tv.patient_id
 set tv.emr_id = ti.emr_id;
 
 -- provider name
-update temp_vitals tv 
-inner join encounter_provider ep on ep.encounter_id  = tv.encounter_id and ep.voided = 0
+-- the encounter's first non-voided provider (lowest encounter_provider_id), as provider() picks it (P10)
+DROP TEMPORARY TABLE IF EXISTS temp_first_provider;
+CREATE TEMPORARY TABLE temp_first_provider (encounter_id int(11), encounter_provider_id int(11), index (encounter_id));
+insert into temp_first_provider (encounter_id, encounter_provider_id)
+select ep.encounter_id, min(ep.encounter_provider_id)
+from encounter_provider ep
+inner join temp_vitals t on t.encounter_id = ep.encounter_id
+where ep.voided = 0
+group by ep.encounter_id;
+
+update temp_vitals tv
+inner join temp_first_provider f on f.encounter_id = tv.encounter_id
+inner join encounter_provider ep on ep.encounter_provider_id = f.encounter_provider_id
 set tv.provider_id = ep.provider_id ;
 
 DROP TEMPORARY TABLE IF EXISTS temp_providers;
