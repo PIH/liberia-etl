@@ -1,4 +1,5 @@
 SET @partition = '${partitionNum}';
+SET @locale = GLOBAL_PROPERTY_VALUE('default_locale', 'en');
 SELECT encounter_type_id INTO @epilepsyFollowup FROM encounter_type et WHERE uuid='74e06462-243e-4fad-8d7c-0bb3921322f1';
 SELECT encounter_type_id INTO @epilepsyIntake FROM encounter_type et WHERE uuid='7336a05e-4bd1-4e52-81c1-207697afc868';
 

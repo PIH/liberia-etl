@@ -2,6 +2,7 @@
 -- set @startDate = '2021-01-01';
 -- set @endDate = '2021-01-31';
 SET @partition = '${partitionNum}';
+SET @locale = GLOBAL_PROPERTY_VALUE('default_locale', 'en');
 
 -- Create temporary table for all diagnoses
 DROP TEMPORARY TABLE IF EXISTS all_diagnosis;
