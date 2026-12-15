@@ -42,6 +42,8 @@ WHERE program_id = @program_id AND voided = 0
 -- enrollment_id follows patient_program_id: the index numbering below breaks ties on it.
 ORDER BY patient_program_id;
 
+create index temp_mh_patients_pi on temp_mh_patients(patient_id);
+
 
 set @mh_identifier = '23507d1e-4f22-11ea-9717-645d86728797'; -- mental health patient assign number
 
@@ -68,6 +70,8 @@ CREATE TEMPORARY TABLE temp_obs AS
 SELECT o.person_id, o.obs_id , o.obs_group_id , o.obs_datetime ,o.date_created , o.encounter_id, o.value_coded, o.concept_id, o.value_numeric , o.value_datetime , o.value_text , o.voided
 FROM temp_encounter te  INNER JOIN  obs o ON te.encounter_id=o.encounter_id
 WHERE o.voided =0;
+
+create index temp_obs_pc on temp_obs(person_id, concept_id);
 
 -- index_asc / index_desc = 1 + the number of the patient's enrollments that come before it by date_enrolled
 -- (a missing date first in ascending order), then enrollment_id; counted against a copy
