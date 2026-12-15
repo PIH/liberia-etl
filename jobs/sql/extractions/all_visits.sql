@@ -99,9 +99,16 @@ update temp_visits tv
 inner join temp_users tu on tu.creator = tv.visit_creator
 set tv.user_entered = tu.creator_name;
 
-update temp_visits tv 
-set number_of_encounters = 
-	(select count(*) from encounter e where e.visit_id = tv.visit_id and e.voided = 0);
+-- grouped once (P6); visits with no encounters keep 0
+update temp_visits tv set number_of_encounters = 0;
+
+update temp_visits tv
+inner join (select e.visit_id, count(*) as encounter_count
+	from encounter e
+	where e.voided = 0
+	and e.visit_id is not null
+	group by e.visit_id) c on c.visit_id = tv.visit_id
+set tv.number_of_encounters = c.encounter_count;
 
 update temp_visits tv 
 inner join encounter e on e.visit_id = tv.visit_id and e.voided = 0 and e.encounter_type = @vitalsEncTypeId
