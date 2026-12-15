@@ -60,6 +60,7 @@ e.encounter_id,
 e.encounter_datetime
 from temp_encounter e;
 
+create index temp_mh_visits_ei on temp_mh_visits(encounter_id);
 create index temp_encounter_ci1 on temp_encounter(encounter_id);
 
 DROP TABLE IF EXISTS temp_obs;
