@@ -35,7 +35,8 @@ date_created,
 encounter_creator(encounter_id),
 provider(encounter_id)
 FROM encounter 
-WHERE encounter_type=@enctype;
+WHERE encounter_type=@enctype
+AND voided = 0;
 
 create index checkin_details_ei on checkin_details(encounter_id);
 
