@@ -27,5 +27,6 @@ CREATE TABLE all_patients (
     cause_of_death          VARCHAR(100),
     last_modified_datetime  DATETIME,
     patient_uuid            VARCHAR(38),
-    patient_url             TEXT
+    patient_url             TEXT,
+    registration_url        TEXT
 );
