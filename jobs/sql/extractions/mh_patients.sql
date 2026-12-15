@@ -102,21 +102,32 @@ SET
 	tmh.dob = BIRTHDATE(tmh.patient_id);
 
 set @referred_by =  CONCEPT_FROM_MAPPING('PIH', '10647');
-UPDATE temp_mh_patients tmh
-INNER JOIN temp_obs o ON tmh.patient_id = o.person_id
-AND o.concept_id = @referred_by
-SET tmh.referred_by = CONCEPT_NAME(value_coded, 'en');
-
 set @referred_from = CONCEPT_FROM_MAPPING('PIH', '1272');
-UPDATE temp_mh_patients tmh
-INNER JOIN temp_obs o ON tmh.patient_id = o.person_id
-AND o.concept_id =  @referred_from
-SET tmh.referred_from = CONCEPT_NAME(value_coded, 'en');
-
 set @counseling_plan = CONCEPT_FROM_MAPPING('PIH', '14479');
+
+-- the patient's latest answer (highest obs_id) across their intake encounters, so each UPDATE matches one row (P10)
+DROP TEMPORARY TABLE IF EXISTS temp_obs_latest;
+CREATE TEMPORARY TABLE temp_obs_latest (person_id int, concept_id int, obs_id int, index (person_id, concept_id), index (obs_id))
+SELECT person_id, concept_id, max(obs_id) AS obs_id
+FROM temp_obs
+WHERE concept_id in (@referred_by, @referred_from, @counseling_plan)
+GROUP BY person_id, concept_id;
+
+create index temp_obs_oi on temp_obs(obs_id);
+
 UPDATE temp_mh_patients tmh
-INNER JOIN temp_obs o ON tmh.patient_id = o.person_id
-AND o.concept_id = @counseling_plan
+INNER JOIN temp_obs_latest l ON l.person_id = tmh.patient_id AND l.concept_id = @referred_by
+INNER JOIN temp_obs o ON o.obs_id = l.obs_id
+SET tmh.referred_by = CONCEPT_NAME(o.value_coded, 'en');
+
+UPDATE temp_mh_patients tmh
+INNER JOIN temp_obs_latest l ON l.person_id = tmh.patient_id AND l.concept_id = @referred_from
+INNER JOIN temp_obs o ON o.obs_id = l.obs_id
+SET tmh.referred_from = CONCEPT_NAME(o.value_coded, 'en');
+
+UPDATE temp_mh_patients tmh
+INNER JOIN temp_obs_latest l ON l.person_id = tmh.patient_id AND l.concept_id = @counseling_plan
+INNER JOIN temp_obs o ON o.obs_id = l.obs_id
 SET tmh.counseling_plan = o.value_text;
 
 set @mh_diagnoses = concept_from_mapping('PIH','7942');
