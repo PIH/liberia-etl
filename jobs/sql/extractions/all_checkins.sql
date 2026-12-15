@@ -37,6 +37,8 @@ provider(encounter_id)
 FROM encounter 
 WHERE encounter_type=@enctype;
 
+create index checkin_details_ei on checkin_details(encounter_id);
+
 -- reason_of_visit
 UPDATE checkin_details s INNER JOIN obs o 
 ON o.encounter_id =s.encounter_id
