@@ -1,8 +1,5 @@
 set @partition = '${partitionNum}';
-SELECT patient_identifier_type_id INTO @identifier_type
-FROM patient_identifier_type pit WHERE uuid ='1a2acce0-7426-11e5-a837-0800200c9a66';
 set @primary_emr_id = metadata_uuid('org.openmrs.module.emrapi', 'emr.primaryIdentifierType');
-select encounter_type_id  into @checkinEncTypeId from encounter_type where uuid = '55a0d3ea-a4d7-4e88-8f01-5aceb2d3c61b';
 select encounter_type_id  into @vitalsEncTypeId from encounter_type where uuid = '4fb47712-34a6-40d2-8ed3-e153abbd25b7';
 select encounter_type_id  into @consultEncTypeId from encounter_type where uuid = '92fd09b4-5335-4f7e-9f63-b2a663fd09a6';
 select encounter_type_id  into @ncdInitEncTypeId from encounter_type where uuid = 'ae06d311-1866-455b-8a64-126a9bd74171';

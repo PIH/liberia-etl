@@ -1,7 +1,6 @@
 -- --------------- Variables ----------------------------
 set @partition = '${partitionNum}';
 set @locale = 'en';
-select encounter_type_id  into @regEncounterType from encounter_type et where uuid='873f968a-73a8-4f9c-ac78-9f4778b751b6';
 
 DROP TABLE IF EXISTS temp_patients;
 CREATE TEMPORARY TABLE  temp_patients
@@ -260,10 +259,6 @@ inner join temp_obs_collated o on o.encounter_id = t.registration_encounter_id
 set t.civil_status = o.civil_status,
 	t.occupation = o.occupation,
 	t.last_modified_obs_datetime = o.last_modified_obs_datetime;
-
--- registration obs group fields
-set @contact_name = concept_from_mapping('PIH','1327');
-set @contact_number = concept_from_mapping('PIH','6194');
 
 -- first/latest encounter
 -- non-voided encounters only, grouped once (P6)
