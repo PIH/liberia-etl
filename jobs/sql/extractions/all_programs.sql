@@ -47,14 +47,49 @@ FROM
 WHERE 
     pp.voided = 0;
 
-update temp_all_programs t 
-set emr_id  = patient_identifier(patient_id, metadata_uuid('org.openmrs.module.emrapi', 'emr.primaryIdentifierType'));	
+create index temp_all_programs_pi on temp_all_programs(patient_id);
+create index temp_all_programs_ci on temp_all_programs(creator);
+
+-- emr_id: each patient's preferred, latest non-voided primary identifier, as patient_identifier() picks it.
+-- The identifiers are copied once, then picked per patient from the indexed copy (P6, P7)
+set @primary_emr_id = metadata_uuid('org.openmrs.module.emrapi', 'emr.primaryIdentifierType');
+set @emr_id_type = (select patient_identifier_type_id from patient_identifier_type where uuid = @primary_emr_id);
+drop temporary table if exists temp_programs_emr_id;
+create temporary table temp_programs_emr_id (patient_id int primary key, emr_id varchar(50));
+insert into temp_programs_emr_id (patient_id)
+select distinct patient_id from temp_all_programs;
+
+drop temporary table if exists temp_programs_identifier;
+create temporary table temp_programs_identifier (index (patient_id, preferred, date_created, patient_identifier_id))
+select i.patient_id, i.preferred, i.date_created, i.patient_identifier_id, i.identifier
+from patient_identifier i
+inner join temp_programs_emr_id p on p.patient_id = i.patient_id
+where i.identifier_type = @emr_id_type
+and i.voided = 0;
+
+update temp_programs_emr_id p
+set p.emr_id =
+	(select i.identifier from temp_programs_identifier i
+	where i.patient_id = p.patient_id
+	order by i.preferred desc, i.date_created desc, i.patient_identifier_id desc limit 1);
+
+update temp_all_programs t
+inner join temp_programs_emr_id p on p.patient_id = t.patient_id
+set t.emr_id = p.emr_id;
 
 UPDATE temp_all_programs ap 
 set program_outcome = concept_name(program_outcome_concept_id, @locale);
 
-UPDATE temp_all_programs ap 
-set user_entered = person_name_of_user(creator);
+-- user entered, looked up once per user (P6)
+drop temporary table if exists temp_programs_creator;
+create temporary table temp_programs_creator (creator int, user_entered text, index (creator));
+insert into temp_programs_creator (creator)
+select distinct creator from temp_all_programs;
+update temp_programs_creator c set c.user_entered = person_name_of_user(c.creator);
+
+UPDATE temp_all_programs ap
+inner join temp_programs_creator c on c.creator = ap.creator
+set ap.user_entered = c.user_entered;
 
 
 -- Final output
