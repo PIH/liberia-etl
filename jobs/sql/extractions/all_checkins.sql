@@ -125,20 +125,20 @@ GROUP BY o.encounter_id, o.concept_id;
 UPDATE checkin_details s
 INNER JOIN temp_checkin_obs l ON l.encounter_id = s.encounter_id AND l.concept_id = @reason_of_visit
 INNER JOIN obs o ON o.obs_id = l.obs_id
-SET reason_of_visit= value_coded_name(o.obs_id,'en');
+SET reason_of_visit= concept_name(o.value_coded, 'en');
 
 
 -- referred_or_escorted
 UPDATE checkin_details s
 INNER JOIN temp_checkin_obs l ON l.encounter_id = s.encounter_id AND l.concept_id = @referred_or_escorted
 INNER JOIN obs o ON o.obs_id = l.obs_id
-SET referred_or_escorted= value_coded_name(o.obs_id,'en');
+SET referred_or_escorted= concept_name(o.value_coded, 'en');
 
 -- referred_by
 UPDATE checkin_details s
 INNER JOIN temp_checkin_obs l ON l.encounter_id = s.encounter_id AND l.concept_id = @referred_by
 INNER JOIN obs o ON o.obs_id = l.obs_id
-SET referred_by= value_coded_name(o.obs_id,'en');
+SET referred_by= concept_name(o.value_coded, 'en');
 
 -- escorting_person_name
 UPDATE checkin_details s

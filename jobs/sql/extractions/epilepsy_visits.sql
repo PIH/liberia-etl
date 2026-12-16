@@ -166,7 +166,7 @@ SET onset_date= CAST(o.value_datetime AS date);
 UPDATE epilepsy_export s
 INNER JOIN temp_epilepsy_obs_pick p ON p.encounter_id = s.encounter_id
 INNER JOIN temp_epilepsy_obs o ON o.obs_id = p.disposition_obs_id
-SET disposition= value_coded_name(o.obs_id,'en');
+SET disposition= concept_name(o.value_coded, 'en');
 
 -- next appointment date
 UPDATE epilepsy_export s
@@ -179,7 +179,7 @@ SET next_appointment= CAST(o.value_datetime AS date);
 UPDATE epilepsy_export s
 INNER JOIN (
   SELECT encounter_id,
-         group_concat(distinct value_coded_name(obs_id,'en') order by value_coded_name(obs_id,'en') separator ' | ') AS seizure_types
+         group_concat(distinct concept_name(value_coded, 'en') order by concept_name(value_coded, 'en') separator ' | ') AS seizure_types
   FROM temp_epilepsy_obs
   WHERE concept_id = @seizure_type
   GROUP BY encounter_id) g ON g.encounter_id = s.encounter_id
