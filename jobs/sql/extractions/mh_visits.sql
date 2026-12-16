@@ -126,7 +126,19 @@ drop temporary table if exists temp_mh_visits_creator;
 create temporary table temp_mh_visits_creator (creator int, user_entered text, index (creator));
 insert into temp_mh_visits_creator (creator)
 select distinct creator from temp_mh_visits;
-update temp_mh_visits_creator c set c.user_entered = person_name_of_user(c.creator);
+-- each user's preferred, latest non-voided name, as person_name_of_user() picks it: the users' names copied
+-- once, then picked per user from the indexed copy (P6)
+drop temporary table if exists temp_mh_visits_creator_name;
+create temporary table temp_mh_visits_creator_name (index (user_id, preferred, date_created, person_name_id))
+select u.user_id, pn.preferred, pn.date_created, pn.person_name_id, concat(pn.given_name, ' ', pn.family_name) as user_name
+from users u
+inner join person_name pn on pn.person_id = u.person_id and pn.voided = 0
+where u.user_id in (select creator from temp_mh_visits_creator);
+update temp_mh_visits_creator c
+set c.user_entered =
+	(select n.user_name from temp_mh_visits_creator_name n
+	where n.user_id = c.creator
+	order by n.preferred desc, n.date_created desc, n.person_name_id desc limit 1);
 
 update temp_mh_visits t
 inner join temp_mh_visits_creator c on c.creator = t.creator
@@ -195,20 +207,37 @@ INNER JOIN temp_obs_latest l ON l.obs_id = o.obs_id
 AND o.concept_id = @tobacco
 SET tmhv.tobacco = CONCEPT_NAME(value_coded, 'en');
 
+-- each question's latest answer (date_created, then obs_id), as the obs_value_*_from_temp functions pick it,
+-- read from the indexed temp_obs; coded lists grouped once, as obs_value_coded_list_from_temp lists them (P6)
 UPDATE temp_mh_visits tmhv
-SET tmhv.tsq_score = obs_value_numeric_from_temp_using_concept_id(encounter_id, @tsq);
+SET tmhv.tsq_score =
+	(select o.value_numeric from temp_obs o
+	where o.encounter_id = tmhv.encounter_id and o.concept_id = @tsq
+	order by o.date_created desc, o.obs_id desc limit 1);
 
 UPDATE temp_mh_visits tmhv
-SET tmhv.gad_7_score = obs_value_numeric_from_temp_using_concept_id(encounter_id, @gad_7);
+SET tmhv.gad_7_score =
+	(select o.value_numeric from temp_obs o
+	where o.encounter_id = tmhv.encounter_id and o.concept_id = @gad_7
+	order by o.date_created desc, o.obs_id desc limit 1);
 
 UPDATE temp_mh_visits tmhv
-SET tmhv.phq_9_score = obs_value_numeric_from_temp_using_concept_id(encounter_id, @phq_9);
+SET tmhv.phq_9_score =
+	(select o.value_numeric from temp_obs o
+	where o.encounter_id = tmhv.encounter_id and o.concept_id = @phq_9
+	order by o.date_created desc, o.obs_id desc limit 1);
 
 UPDATE temp_mh_visits tmhv
-SET tmhv.cage_score = obs_value_numeric_from_temp_using_concept_id(encounter_id, @cage);
+SET tmhv.cage_score =
+	(select o.value_numeric from temp_obs o
+	where o.encounter_id = tmhv.encounter_id and o.concept_id = @cage
+	order by o.date_created desc, o.obs_id desc limit 1);
 
 UPDATE temp_mh_visits tmhv
-SET tmhv.cgi = obs_value_numeric_from_temp_using_concept_id(encounter_id, @cgi);
+SET tmhv.cgi =
+	(select o.value_numeric from temp_obs o
+	where o.encounter_id = tmhv.encounter_id and o.concept_id = @cgi
+	order by o.date_created desc, o.obs_id desc limit 1);
 
 UPDATE temp_mh_visits tmhv
 INNER JOIN temp_obs o ON tmhv.encounter_id = o.encounter_id
@@ -266,7 +295,10 @@ AND o.concept_id = @suicide_risk_result
 SET tmhv.result_of_suicide_risk_evaluation = CONCEPT_NAME(o.value_coded, 'en');
 
 UPDATE temp_mh_visits tmhv
-SET tmhv.counselling_plan = obs_value_text_from_temp_using_concept_id(encounter_id, @counselling_plan);
+SET tmhv.counselling_plan =
+	(select o.value_text from temp_obs o
+	where o.encounter_id = tmhv.encounter_id and o.concept_id = @counselling_plan
+	order by o.date_created desc, o.obs_id desc limit 1);
 
 -- index_asc / index_desc = 1 + the number of the patient's visits that come before it in that order,
 -- counted against a copy (a temporary table can't be opened twice in one statement)
@@ -289,27 +321,65 @@ set tmhv.index_desc =
             or (c.encounter_date = tmhv.encounter_date and c.encounter_id > tmhv.encounter_id))) + 1;
 
 update temp_mh_visits tmhv
-set tmhv.ms_mood = obs_value_coded_list_from_temp_using_concept_id(encounter_id, @ms_mood,'en');
+inner join (select encounter_id,
+		group_concat(distinct concept_name(value_coded, 'en') order by concept_name(value_coded, 'en') separator ' | ') as names
+	from temp_obs
+	where concept_id = @ms_mood
+	group by encounter_id) l on l.encounter_id = tmhv.encounter_id
+set tmhv.ms_mood = l.names;
 
 update temp_mh_visits tmhv
-set tmhv.ms_appearance_posture = obs_value_coded_list_from_temp_using_concept_id(encounter_id, @ms_appearance_posture,'en');
+inner join (select encounter_id,
+		group_concat(distinct concept_name(value_coded, 'en') order by concept_name(value_coded, 'en') separator ' | ') as names
+	from temp_obs
+	where concept_id = @ms_appearance_posture
+	group by encounter_id) l on l.encounter_id = tmhv.encounter_id
+set tmhv.ms_appearance_posture = l.names;
 
 update temp_mh_visits tmhv
-set tmhv.ms_speech = obs_value_coded_list_from_temp_using_concept_id(encounter_id, @ms_speech, 'en');
+inner join (select encounter_id,
+		group_concat(distinct concept_name(value_coded, 'en') order by concept_name(value_coded, 'en') separator ' | ') as names
+	from temp_obs
+	where concept_id = @ms_speech
+	group by encounter_id) l on l.encounter_id = tmhv.encounter_id
+set tmhv.ms_speech = l.names;
 
 update temp_mh_visits tmhv
-set tmhv.ms_affect = obs_value_coded_list_from_temp_using_concept_id(encounter_id, @ms_affect,'en');
+inner join (select encounter_id,
+		group_concat(distinct concept_name(value_coded, 'en') order by concept_name(value_coded, 'en') separator ' | ') as names
+	from temp_obs
+	where concept_id = @ms_affect
+	group by encounter_id) l on l.encounter_id = tmhv.encounter_id
+set tmhv.ms_affect = l.names;
 
 update temp_mh_visits tmhv
-set tmhv.ms_thought_process = obs_value_coded_list_from_temp_using_concept_id(encounter_id, @ms_thought_process,'en');
+inner join (select encounter_id,
+		group_concat(distinct concept_name(value_coded, 'en') order by concept_name(value_coded, 'en') separator ' | ') as names
+	from temp_obs
+	where concept_id = @ms_thought_process
+	group by encounter_id) l on l.encounter_id = tmhv.encounter_id
+set tmhv.ms_thought_process = l.names;
 
 update temp_mh_visits tmhv
-set tmhv.ms_thought_perceptual_content = obs_value_coded_list_from_temp_using_concept_id(encounter_id, @ms_thought_perceptual_content,'en');
+inner join (select encounter_id,
+		group_concat(distinct concept_name(value_coded, 'en') order by concept_name(value_coded, 'en') separator ' | ') as names
+	from temp_obs
+	where concept_id = @ms_thought_perceptual_content
+	group by encounter_id) l on l.encounter_id = tmhv.encounter_id
+set tmhv.ms_thought_perceptual_content = l.names;
 
 update temp_mh_visits tmhv
-set tmhv.cf_consciousness_orient = obs_value_coded_list_from_temp_using_concept_id(encounter_id, @cf_consciousness_orient,'en');
+inner join (select encounter_id,
+		group_concat(distinct concept_name(value_coded, 'en') order by concept_name(value_coded, 'en') separator ' | ') as names
+	from temp_obs
+	where concept_id = @cf_consciousness_orient
+	group by encounter_id) l on l.encounter_id = tmhv.encounter_id
+set tmhv.cf_consciousness_orient = l.names;
 
-UPDATE temp_mh_visits tmhv SET tmhv.return_visit_date=obs_value_datetime_from_temp_using_concept_id(encounter_id, @return_visit_date);
+UPDATE temp_mh_visits tmhv SET tmhv.return_visit_date=
+	(select o.value_datetime from temp_obs o
+	where o.encounter_id = tmhv.encounter_id and o.concept_id = @return_visit_date
+	order by o.date_created desc, o.obs_id desc limit 1);
 
 select
     concat(@partition,"-",patient_id) patient_id,
