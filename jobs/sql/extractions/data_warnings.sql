@@ -374,7 +374,19 @@ drop temporary table if exists temp_warnings_creator;
 create temporary table temp_warnings_creator (creator int(11), user_entered text, index (creator));
 insert into temp_warnings_creator (creator)
 select distinct creator from temp_warnings;
-update temp_warnings_creator c set c.user_entered = person_name_of_user(c.creator);
+-- each user's preferred, latest non-voided name, as person_name_of_user() picks it: the users' names copied
+-- once, then picked per user from the indexed copy (P6)
+drop temporary table if exists temp_warnings_creator_name;
+create temporary table temp_warnings_creator_name (index (user_id, preferred, date_created, person_name_id))
+select u.user_id, pn.preferred, pn.date_created, pn.person_name_id, concat(pn.given_name, ' ', pn.family_name) as user_name
+from users u
+inner join person_name pn on pn.person_id = u.person_id and pn.voided = 0
+where u.user_id in (select creator from temp_warnings_creator);
+update temp_warnings_creator c
+set c.user_entered =
+	(select n.user_name from temp_warnings_creator_name n
+	where n.user_id = c.creator
+	order by n.preferred desc, n.date_created desc, n.person_name_id desc limit 1);
 
 update temp_warnings t
 inner join temp_warnings_creator c on c.creator = t.creator
