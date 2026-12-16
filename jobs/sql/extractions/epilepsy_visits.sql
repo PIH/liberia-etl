@@ -124,21 +124,23 @@ INNER JOIN (
 SET s.medications = g.drug_names;
 
 -- seizures since last visit (LIB-470)
+set @seizures_since_last_visit = concept_from_mapping('PIH','14680');
 UPDATE epilepsy_export s INNER JOIN obs o
 ON o.obs_id =
    (SELECT o2.obs_id FROM obs o2
     WHERE o2.encounter_id = s.encounter_id
-    AND o2.concept_id = concept_from_mapping('PIH','14680')
+    AND o2.concept_id = @seizures_since_last_visit
     AND o2.voided = 0
     ORDER BY o2.obs_datetime DESC, o2.obs_id DESC LIMIT 1)
 SET seizures_since_last_visit= value_coded_name(o.obs_id,'en');
 
 -- number of seizures in the past month (LIB-470)
+set @seizure_count_past_month = concept_from_mapping('PIH','Number of seizures in the past month');
 UPDATE epilepsy_export s INNER JOIN obs o
 ON o.obs_id =
    (SELECT o2.obs_id FROM obs o2
     WHERE o2.encounter_id = s.encounter_id
-    AND o2.concept_id = concept_from_mapping('PIH','Number of seizures in the past month')
+    AND o2.concept_id = @seizure_count_past_month
     AND o2.voided = 0
     ORDER BY o2.obs_datetime DESC, o2.obs_id DESC LIMIT 1)
 SET seizure_count_past_month= o.value_numeric;
