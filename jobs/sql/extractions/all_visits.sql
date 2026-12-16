@@ -49,6 +49,8 @@ and patient_id in (select patient_id from patient where voided=0);
 create index temp_visits_vi on temp_visits(visit_id);
 create index temp_visits_pi on temp_visits(patient_id);
 create index temp_visits_ci on temp_visits(visit_creator);
+create index temp_visits_li on temp_visits(location_id);
+create index temp_visits_vti on temp_visits(visit_type_id);
 
 -- emr_id
 DROP TEMPORARY TABLE IF EXISTS temp_identifiers;

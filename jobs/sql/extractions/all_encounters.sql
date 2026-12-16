@@ -119,6 +119,7 @@ set ae.provider_id = ep.provider_id;
 
 create index temp_all_encounters_pvi on temp_all_encounters(provider_id);
 create index temp_all_encounters_ci on temp_all_encounters(creator);
+create index temp_all_encounters_li on temp_all_encounters(location_id);
 
 -- provider name and role, user entered and location: looked up once per provider, user and location,
 -- not for each encounter (P6)

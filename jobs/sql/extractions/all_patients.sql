@@ -193,6 +193,7 @@ set t.reg_location_id = e.location_id,
 	t.creator = e.creator,
     t.last_modified_registration_datetime = e.date_changed;
 
+create index temp_patients_rli on temp_patients(reg_location_id);
 update temp_patients t
 inner join location l on l.location_id = t.reg_location_id
 set t.reg_location = l.name;
