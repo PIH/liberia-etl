@@ -48,6 +48,8 @@ set @seizure_type = concept_from_mapping('PIH','12400');
 set @disposition = concept_from_mapping('PIH','8620');
 set @next_appointment = concept_from_mapping('PIH','5096');
 set @medication = concept_from_mapping('PIH','10634');
+set @seizures_since_last_visit = concept_from_mapping('PIH','14680');
+set @seizure_count_past_month = concept_from_mapping('PIH','Number of seizures in the past month');
 
 -- the latest obs of each single-answer question, picked once per encounter (P4)
 DROP TEMPORARY TABLE IF EXISTS temp_epilepsy_obs_pick;
@@ -56,10 +58,13 @@ encounter_id int,
 onset_obs_id int,
 disposition_obs_id int,
 next_appointment_obs_id int,
+seizures_since_last_visit_obs_id int,
+seizure_count_past_month_obs_id int,
 index (encounter_id)
 );
 
-INSERT INTO temp_epilepsy_obs_pick (encounter_id, onset_obs_id, disposition_obs_id, next_appointment_obs_id)
+INSERT INTO temp_epilepsy_obs_pick (encounter_id, onset_obs_id, disposition_obs_id, next_appointment_obs_id,
+    seizures_since_last_visit_obs_id, seizure_count_past_month_obs_id)
 SELECT s.encounter_id,
    (SELECT o2.obs_id FROM obs o2
     WHERE o2.encounter_id = s.encounter_id
@@ -74,6 +79,16 @@ SELECT s.encounter_id,
    (SELECT o2.obs_id FROM obs o2
     WHERE o2.encounter_id = s.encounter_id
     AND o2.concept_id = @next_appointment
+    AND o2.voided = 0
+    ORDER BY o2.obs_datetime DESC, o2.obs_id DESC LIMIT 1),
+   (SELECT o2.obs_id FROM obs o2
+    WHERE o2.encounter_id = s.encounter_id
+    AND o2.concept_id = @seizures_since_last_visit
+    AND o2.voided = 0
+    ORDER BY o2.obs_datetime DESC, o2.obs_id DESC LIMIT 1),
+   (SELECT o2.obs_id FROM obs o2
+    WHERE o2.encounter_id = s.encounter_id
+    AND o2.concept_id = @seizure_count_past_month
     AND o2.voided = 0
     ORDER BY o2.obs_datetime DESC, o2.obs_id DESC LIMIT 1)
 FROM epilepsy_export s;
@@ -124,25 +139,15 @@ INNER JOIN (
 SET s.medications = g.drug_names;
 
 -- seizures since last visit (LIB-470)
-set @seizures_since_last_visit = concept_from_mapping('PIH','14680');
-UPDATE epilepsy_export s INNER JOIN obs o
-ON o.obs_id =
-   (SELECT o2.obs_id FROM obs o2
-    WHERE o2.encounter_id = s.encounter_id
-    AND o2.concept_id = @seizures_since_last_visit
-    AND o2.voided = 0
-    ORDER BY o2.obs_datetime DESC, o2.obs_id DESC LIMIT 1)
+UPDATE epilepsy_export s
+INNER JOIN temp_epilepsy_obs_pick p ON p.encounter_id = s.encounter_id
+INNER JOIN obs o ON o.obs_id = p.seizures_since_last_visit_obs_id
 SET seizures_since_last_visit= value_coded_name(o.obs_id,'en');
 
 -- number of seizures in the past month (LIB-470)
-set @seizure_count_past_month = concept_from_mapping('PIH','Number of seizures in the past month');
-UPDATE epilepsy_export s INNER JOIN obs o
-ON o.obs_id =
-   (SELECT o2.obs_id FROM obs o2
-    WHERE o2.encounter_id = s.encounter_id
-    AND o2.concept_id = @seizure_count_past_month
-    AND o2.voided = 0
-    ORDER BY o2.obs_datetime DESC, o2.obs_id DESC LIMIT 1)
+UPDATE epilepsy_export s
+INNER JOIN temp_epilepsy_obs_pick p ON p.encounter_id = s.encounter_id
+INNER JOIN obs o ON o.obs_id = p.seizure_count_past_month_obs_id
 SET seizure_count_past_month= o.value_numeric;
 
 -- patient support type (LIB-470)
