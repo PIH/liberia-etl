@@ -77,7 +77,23 @@ select distinct patient_id from temp_all_encounters;
 
 create index temp_patient_pi on temp_patient(patient_id);
 
-UPDATE temp_patient SET emr_id = patient_identifier(patient_id, metadata_uuid('org.openmrs.module.emrapi', 'emr.primaryIdentifierType'));
+-- emr_id: each patient's preferred, latest non-voided primary identifier, as patient_identifier() picks it.
+-- The identifiers are copied once, then picked per patient from the indexed copy (P6, P7)
+set @primary_emr_id = metadata_uuid('org.openmrs.module.emrapi', 'emr.primaryIdentifierType');
+set @emr_id_type = (select patient_identifier_type_id from patient_identifier_type where uuid = @primary_emr_id);
+DROP TEMPORARY TABLE IF EXISTS temp_patient_identifier;
+CREATE TEMPORARY TABLE temp_patient_identifier (index (patient_id, preferred, date_created, patient_identifier_id))
+select i.patient_id, i.preferred, i.date_created, i.patient_identifier_id, i.identifier
+from patient_identifier i
+inner join temp_patient p on p.patient_id = i.patient_id
+where i.identifier_type = @emr_id_type
+and i.voided = 0;
+
+UPDATE temp_patient p
+SET p.emr_id =
+	(select i.identifier from temp_patient_identifier i
+	where i.patient_id = p.patient_id
+	order by i.preferred desc, i.date_created desc, i.patient_identifier_id desc limit 1);
 
 UPDATE temp_patient t 
 inner join person p on p.person_id = t.patient_id
@@ -103,21 +119,41 @@ inner join temp_first_provider f on f.encounter_id = ae.encounter_id
 inner join encounter_provider ep on ep.encounter_provider_id = f.encounter_provider_id
 set ae.provider_id = ep.provider_id;
 
-UPDATE temp_all_encounters ae 
-SET ae.provider=provider_name_from_provider_id(ae.provider_id);
+create index temp_all_encounters_pvi on temp_all_encounters(provider_id);
+create index temp_all_encounters_ci on temp_all_encounters(creator);
+
+-- provider name and role, user entered and location: looked up once per provider, user and location,
+-- not for each encounter (P6)
+DROP TEMPORARY TABLE IF EXISTS temp_encounter_providers;
+CREATE TEMPORARY TABLE temp_encounter_providers (provider_id int(11) primary key, provider text, provider_role_id int(11), provider_role varchar(255));
+insert into temp_encounter_providers (provider_id)
+select distinct provider_id from temp_all_encounters where provider_id is not null;
+
+UPDATE temp_encounter_providers tp
+inner join provider p on p.provider_id = tp.provider_id
+set tp.provider = provider_name_from_provider_id(tp.provider_id),
+	tp.provider_role_id = p.provider_role_id,
+	tp.provider_role = provider_role_name(p.provider_role_id);
 
 UPDATE temp_all_encounters ae
-inner join provider p on p.provider_id = ae.provider_id
-set ae.provider_role_id = p.provider_role_id;
+inner join temp_encounter_providers tp on tp.provider_id = ae.provider_id
+set ae.provider = tp.provider,
+	ae.provider_role_id = tp.provider_role_id,
+	ae.provider_role = tp.provider_role;
+
+DROP TEMPORARY TABLE IF EXISTS temp_encounter_creators;
+CREATE TEMPORARY TABLE temp_encounter_creators (creator int(11), user_entered varchar(50), index (creator));
+insert into temp_encounter_creators (creator)
+select distinct creator from temp_all_encounters;
+update temp_encounter_creators c set c.user_entered = username(c.creator);
 
 UPDATE temp_all_encounters ae
-set provider_role = provider_role_name(provider_role_id);
+inner join temp_encounter_creators c on c.creator = ae.creator
+set ae.user_entered = c.user_entered;
 
 UPDATE temp_all_encounters ae
-set user_entered = username(creator);
-
-UPDATE temp_all_encounters ae 
-SET ae.encounter_location = location_name(ae.location_id);
+inner join location l on l.location_id = ae.location_id
+SET ae.encounter_location = l.name;
 
 UPDATE temp_all_encounters ae 
 SET age_at_encounter = TIMESTAMPDIFF(YEAR, birthdate, encounter_datetime);
@@ -180,12 +216,27 @@ and not exists
 	and d.encounter_datetime < t.encounter_datetime);
 
 
-drop temporary table if exists temp_other_modifiers;
-create temporary table temp_other_modifiers
-select o.encounter_id, GROUP_CONCAT(distinct username(o.creator) order by username(o.creator) separator ', ') "other_modifiers", GROUP_CONCAT(distinct date(date_created) order by date(date_created) separator ', ') "dates_modified" 
+-- other modifiers: each encounter's obs creators (other than the encounter's) and dates, grouped once, with each
+-- username looked up once per user rather than for each obs (P6)
+drop temporary table if exists temp_other_modifier_obs;
+create temporary table temp_other_modifier_obs (index (creator))
+select o.encounter_id, o.creator, date(o.date_created) as date_modified
 from obs o 
 inner join temp_all_encounters t where t.encounter_id = o.encounter_id  and o.creator <> t.creator
-group by encounter_id;
+group by o.encounter_id, o.creator, date(o.date_created);
+
+drop temporary table if exists temp_other_modifier_names;
+create temporary table temp_other_modifier_names (creator int(11), user_name varchar(50), index (creator));
+insert into temp_other_modifier_names (creator)
+select distinct creator from temp_other_modifier_obs;
+update temp_other_modifier_names n set n.user_name = username(n.creator);
+
+drop temporary table if exists temp_other_modifiers;
+create temporary table temp_other_modifiers
+select m.encounter_id, GROUP_CONCAT(distinct n.user_name order by n.user_name separator ', ') "other_modifiers", GROUP_CONCAT(distinct m.date_modified order by m.date_modified separator ', ') "dates_modified" 
+from temp_other_modifier_obs m
+inner join temp_other_modifier_names n on n.creator = m.creator
+group by m.encounter_id;
 
 update temp_all_encounters t
 inner join temp_other_modifiers m on m.encounter_id = t.encounter_id 
