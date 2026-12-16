@@ -19,6 +19,9 @@ general_seizure_type varchar(500),
 disposition varchar(255),
 medications varchar(500),
 next_appointment date,
+seizures_since_last_visit varchar(255),
+seizure_count_past_month int,
+support_type varchar(500),
 index_asc int,
 index_desc int
 );
@@ -120,6 +123,36 @@ INNER JOIN (
   GROUP BY encounter_id) g ON g.encounter_id = s.encounter_id
 SET s.medications = g.drug_names;
 
+-- seizures since last visit (LIB-470)
+UPDATE epilepsy_export s INNER JOIN obs o
+ON o.obs_id =
+   (SELECT o2.obs_id FROM obs o2
+    WHERE o2.encounter_id = s.encounter_id
+    AND o2.concept_id = concept_from_mapping('PIH','14680')
+    AND o2.voided = 0
+    ORDER BY o2.obs_datetime DESC, o2.obs_id DESC LIMIT 1)
+SET seizures_since_last_visit= value_coded_name(o.obs_id,'en');
+
+-- number of seizures in the past month (LIB-470)
+UPDATE epilepsy_export s INNER JOIN obs o
+ON o.obs_id =
+   (SELECT o2.obs_id FROM obs o2
+    WHERE o2.encounter_id = s.encounter_id
+    AND o2.concept_id = concept_from_mapping('PIH','Number of seizures in the past month')
+    AND o2.voided = 0
+    ORDER BY o2.obs_datetime DESC, o2.obs_id DESC LIMIT 1)
+SET seizure_count_past_month= o.value_numeric;
+
+-- patient support type (LIB-470)
+UPDATE epilepsy_export s
+SET support_type =(
+SELECT group_concat(distinct value_coded_name(o.obs_id,'en') order by value_coded_name(o.obs_id,'en') separator ' | ')
+FROM obs o
+WHERE o.encounter_id =s.encounter_id
+AND o.concept_id = concept_from_mapping('PIH','2156')
+AND o.voided =0
+);
+
 -- index_asc / index_desc = 1 + the number of the patient's encounters that come before it in that order,
 -- counted against a copy (a temporary table can't be opened twice in one statement)
 DROP TEMPORARY TABLE IF EXISTS temp_encounter_index_order;
@@ -150,6 +183,9 @@ SELECT
     encounter_location,
     onset_date,
     general_seizure_type,
+    seizures_since_last_visit,
+    seizure_count_past_month,
+    support_type,
     medications,
     disposition,
     next_appointment AS next_appointment_date,
