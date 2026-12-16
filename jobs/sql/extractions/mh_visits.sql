@@ -58,7 +58,8 @@ patient_identifier(patient_id, @identifier_type),
 encounter_type_name_from_id(e.encounter_type),
 e.encounter_id,
 e.encounter_datetime
-from temp_encounter e;
+from temp_encounter e
+order by e.encounter_id;
 
 create index temp_mh_visits_ei on temp_mh_visits(encounter_id);
 create index temp_encounter_ci1 on temp_encounter(encounter_id);
