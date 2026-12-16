@@ -109,7 +109,19 @@ drop temporary table if exists temp_mh_meds_creator;
 create temporary table temp_mh_meds_creator (creator int, user_entered text, index (creator));
 insert into temp_mh_meds_creator (creator)
 select distinct creator from temp_mh_meds;
-update temp_mh_meds_creator c set c.user_entered = person_name_of_user(c.creator);
+-- each user's preferred, latest non-voided name, as person_name_of_user() picks it: the users' names copied
+-- once, then picked per user from the indexed copy (P6)
+drop temporary table if exists temp_mh_meds_creator_name;
+create temporary table temp_mh_meds_creator_name (index (user_id, preferred, date_created, person_name_id))
+select u.user_id, pn.preferred, pn.date_created, pn.person_name_id, concat(pn.given_name, ' ', pn.family_name) as user_name
+from users u
+inner join person_name pn on pn.person_id = u.person_id and pn.voided = 0
+where u.user_id in (select creator from temp_mh_meds_creator);
+update temp_mh_meds_creator c
+set c.user_entered =
+	(select n.user_name from temp_mh_meds_creator_name n
+	where n.user_id = c.creator
+	order by n.preferred desc, n.date_created desc, n.person_name_id desc limit 1);
 
 update temp_mh_meds t
 inner join temp_mh_meds_creator c on c.creator = t.creator
@@ -162,11 +174,12 @@ inner join (select obs_group_id,
 set t.drug_short_name = d.names;
 
 update temp_mh_meds t
-inner join (select obs_group_id,
-		group_concat(distinct drugName(value_drug) order by drugName(value_drug) separator ' | ') as drug_names
-	from temp_obs
-	where concept_id = @drug
-	group by obs_group_id) d on d.obs_group_id = t.obs_group_id
+inner join (select o.obs_group_id,
+		group_concat(distinct dr.name order by dr.name separator ' | ') as drug_names
+	from temp_obs o
+	left outer join drug dr on dr.drug_id = o.value_drug -- as drugName(), joined (P6)
+	where o.concept_id = @drug
+	group by o.obs_group_id) d on d.obs_group_id = t.obs_group_id
 set t.drug_name = d.drug_names;
 
 update temp_mh_meds t
@@ -227,7 +240,10 @@ inner join (select obs_group_id,
 set t.route = d.names;
 
 update temp_mh_meds t
-set additional_medication_comments = obs_value_text_from_temp_using_concept_id(t.encounter_id, @comments);
+set additional_medication_comments =
+	(select o.value_text from temp_obs o
+	where o.encounter_id = t.encounter_id and o.concept_id = @comments
+	order by o.date_created desc, o.obs_id desc limit 1);
 
 -- index_asc / index_desc are calculated in the warehouse (derivations/update_index.sql)
 
