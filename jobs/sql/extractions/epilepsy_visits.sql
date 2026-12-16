@@ -19,26 +19,92 @@ general_seizure_type varchar(500),
 disposition varchar(255),
 medications varchar(500),
 next_appointment date,
+creator int,
 index_asc int,
 index_desc int
 );
 
-INSERT INTO epilepsy_export(patient_id,emr_id,encounter_id,encounter_datetime,encounter_type,encounter_location,date_entered,user_entered,encounter_provider)
+-- encounter type and location names joined; emr_id, user entered and provider filled below, not looked up per row (P6)
+INSERT INTO epilepsy_export(patient_id,encounter_id,encounter_datetime,encounter_type,encounter_location,date_entered,creator)
 SELECT
-patient_id,
-patient_identifier(patient_id, '0bc545e0-f401-11e4-b939-0800200c9a66'),
-encounter_id,
-encounter_datetime,
-encounter_type_name_from_id(encounter_type),
-encounter_location_name(encounter_id),
-date_created,
-encounter_creator(encounter_id),
-provider(encounter_id)
-FROM encounter
-WHERE encounter_type in (@epilepsyIntake, @epilepsyFollowup)
-AND voided = 0;
+e.patient_id,
+e.encounter_id,
+e.encounter_datetime,
+et.name,
+l.name,
+e.date_created,
+e.creator
+FROM encounter e
+LEFT OUTER JOIN encounter_type et ON et.encounter_type_id = e.encounter_type
+LEFT OUTER JOIN location l ON l.location_id = e.location_id
+WHERE e.encounter_type in (@epilepsyIntake, @epilepsyFollowup)
+AND e.voided = 0;
 
 create index epilepsy_export_ei on epilepsy_export(encounter_id);
+create index epilepsy_export_pi on epilepsy_export(patient_id);
+create index epilepsy_export_ci on epilepsy_export(creator);
+
+-- emr_id: each patient's preferred, latest non-voided identifier of the type, as patient_identifier() picks it.
+-- The identifiers are copied once, then picked per patient from the indexed copy (P6)
+set @emr_id_type = (select patient_identifier_type_id from patient_identifier_type where uuid = '0bc545e0-f401-11e4-b939-0800200c9a66');
+drop temporary table if exists temp_epilepsy_emr_id;
+create temporary table temp_epilepsy_emr_id (patient_id int primary key, emr_id varchar(50));
+insert into temp_epilepsy_emr_id (patient_id)
+select distinct patient_id from epilepsy_export;
+
+drop temporary table if exists temp_epilepsy_identifier;
+create temporary table temp_epilepsy_identifier (index (patient_id, preferred, date_created, patient_identifier_id))
+select i.patient_id, i.preferred, i.date_created, i.patient_identifier_id, i.identifier
+from patient_identifier i
+inner join temp_epilepsy_emr_id p on p.patient_id = i.patient_id
+where i.identifier_type = @emr_id_type
+and i.voided = 0;
+
+update temp_epilepsy_emr_id p
+set p.emr_id =
+	(select i.identifier from temp_epilepsy_identifier i
+	where i.patient_id = p.patient_id
+	order by i.preferred desc, i.date_created desc, i.patient_identifier_id desc limit 1);
+
+update epilepsy_export t
+inner join temp_epilepsy_emr_id p on p.patient_id = t.patient_id
+set t.emr_id = p.emr_id;
+
+-- user entered: the encounter creator's name, as encounter_creator(), looked up once per creator (P6)
+drop temporary table if exists temp_epilepsy_creator;
+create temporary table temp_epilepsy_creator (creator int, user_entered text, index (creator));
+insert into temp_epilepsy_creator (creator)
+select distinct creator from epilepsy_export;
+update temp_epilepsy_creator c set c.user_entered = person_name_of_user(c.creator);
+
+update epilepsy_export t
+inner join temp_epilepsy_creator c on c.creator = t.creator
+set t.user_entered = c.user_entered;
+
+-- provider: the encounter's first non-voided provider that has a non-voided name (lowest encounter_provider_id),
+-- with that name's lowest person_name_id, as provider() picks them, found once (P6)
+drop temporary table if exists temp_epilepsy_provider_name;
+create temporary table temp_epilepsy_provider_name (provider_id int primary key, person_name_id int)
+select pv.provider_id, min(pn.person_name_id) as person_name_id
+from provider pv
+inner join person_name pn on pn.person_id = pv.person_id and pn.voided = 0
+group by pv.provider_id;
+
+drop temporary table if exists temp_epilepsy_first_provider;
+create temporary table temp_epilepsy_first_provider (encounter_id int primary key, encounter_provider_id int)
+select ep.encounter_id, min(ep.encounter_provider_id) as encounter_provider_id
+from encounter_provider ep
+inner join epilepsy_export t on t.encounter_id = ep.encounter_id
+inner join temp_epilepsy_provider_name n on n.provider_id = ep.provider_id
+where ep.voided = 0
+group by ep.encounter_id;
+
+update epilepsy_export t
+inner join temp_epilepsy_first_provider f on f.encounter_id = t.encounter_id
+inner join encounter_provider ep on ep.encounter_provider_id = f.encounter_provider_id
+inner join temp_epilepsy_provider_name n on n.provider_id = ep.provider_id
+inner join person_name pn on pn.person_name_id = n.person_name_id
+set t.encounter_provider = concat(pn.given_name, ' ', pn.family_name);
 
 set @onset_date = concept_from_mapping('PIH','7538');
 set @seizure_type = concept_from_mapping('PIH','12400');
@@ -46,7 +112,16 @@ set @disposition = concept_from_mapping('PIH','8620');
 set @next_appointment = concept_from_mapping('PIH','5096');
 set @medication = concept_from_mapping('PIH','10634');
 
--- the latest obs of each single-answer question, picked once per encounter (P4)
+-- the encounters' obs of these questions, copied once from obs and indexed (P6)
+DROP TEMPORARY TABLE IF EXISTS temp_epilepsy_obs;
+CREATE TEMPORARY TABLE temp_epilepsy_obs (index (encounter_id, concept_id, obs_datetime, obs_id), index (obs_id))
+SELECT o.encounter_id, o.concept_id, o.obs_datetime, o.obs_id, o.value_coded, o.value_datetime, o.value_drug
+FROM obs o
+INNER JOIN epilepsy_export e ON e.encounter_id = o.encounter_id
+WHERE o.concept_id in (@onset_date, @disposition, @next_appointment, @seizure_type, @medication)
+AND o.voided = 0;
+
+-- the latest obs of each single-answer question, picked once per encounter from the copy (P4, P6)
 DROP TEMPORARY TABLE IF EXISTS temp_epilepsy_obs_pick;
 CREATE TEMPORARY TABLE temp_epilepsy_obs_pick (
 encounter_id int,
@@ -56,57 +131,56 @@ next_appointment_obs_id int,
 index (encounter_id)
 );
 
-INSERT INTO temp_epilepsy_obs_pick (encounter_id, onset_obs_id, disposition_obs_id, next_appointment_obs_id)
-SELECT s.encounter_id,
-   (SELECT o2.obs_id FROM obs o2
-    WHERE o2.encounter_id = s.encounter_id
+INSERT INTO temp_epilepsy_obs_pick (encounter_id)
+SELECT s.encounter_id FROM epilepsy_export s;
+
+-- (one temp_epilepsy_obs lookup per statement: a temporary table can't be opened twice in one)
+UPDATE temp_epilepsy_obs_pick p
+SET p.onset_obs_id =
+   (SELECT o2.obs_id FROM temp_epilepsy_obs o2
+    WHERE o2.encounter_id = p.encounter_id
     AND o2.concept_id = @onset_date
-    AND o2.voided = 0
-    ORDER BY o2.obs_datetime DESC, o2.obs_id DESC LIMIT 1),
-   (SELECT o2.obs_id FROM obs o2
-    WHERE o2.encounter_id = s.encounter_id
+    ORDER BY o2.obs_datetime DESC, o2.obs_id DESC LIMIT 1);
+
+UPDATE temp_epilepsy_obs_pick p
+SET p.disposition_obs_id =
+   (SELECT o2.obs_id FROM temp_epilepsy_obs o2
+    WHERE o2.encounter_id = p.encounter_id
     AND o2.concept_id = @disposition
-    AND o2.voided = 0
-    ORDER BY o2.obs_datetime DESC, o2.obs_id DESC LIMIT 1),
-   (SELECT o2.obs_id FROM obs o2
-    WHERE o2.encounter_id = s.encounter_id
+    ORDER BY o2.obs_datetime DESC, o2.obs_id DESC LIMIT 1);
+
+UPDATE temp_epilepsy_obs_pick p
+SET p.next_appointment_obs_id =
+   (SELECT o2.obs_id FROM temp_epilepsy_obs o2
+    WHERE o2.encounter_id = p.encounter_id
     AND o2.concept_id = @next_appointment
-    AND o2.voided = 0
-    ORDER BY o2.obs_datetime DESC, o2.obs_id DESC LIMIT 1)
-FROM epilepsy_export s;
+    ORDER BY o2.obs_datetime DESC, o2.obs_id DESC LIMIT 1);
 
 -- onset date
 UPDATE epilepsy_export s
 INNER JOIN temp_epilepsy_obs_pick p ON p.encounter_id = s.encounter_id
-INNER JOIN obs o ON o.obs_id = p.onset_obs_id
+INNER JOIN temp_epilepsy_obs o ON o.obs_id = p.onset_obs_id
 SET onset_date= CAST(o.value_datetime AS date);
 
 -- disposition
 UPDATE epilepsy_export s
 INNER JOIN temp_epilepsy_obs_pick p ON p.encounter_id = s.encounter_id
-INNER JOIN obs o ON o.obs_id = p.disposition_obs_id
+INNER JOIN temp_epilepsy_obs o ON o.obs_id = p.disposition_obs_id
 SET disposition= value_coded_name(o.obs_id,'en');
 
 -- next appointment date
 UPDATE epilepsy_export s
 INNER JOIN temp_epilepsy_obs_pick p ON p.encounter_id = s.encounter_id
-INNER JOIN obs o ON o.obs_id = p.next_appointment_obs_id
+INNER JOIN temp_epilepsy_obs o ON o.obs_id = p.next_appointment_obs_id
 SET next_appointment= CAST(o.value_datetime AS date);
 
--- general_seizure_type and medications: the encounters' answers copied once, then grouped (P6)
-DROP TEMPORARY TABLE IF EXISTS temp_epilepsy_obs_list;
-CREATE TEMPORARY TABLE temp_epilepsy_obs_list
-SELECT o.encounter_id, o.concept_id, o.obs_id, o.value_drug
-FROM obs o
-INNER JOIN epilepsy_export e ON e.encounter_id = o.encounter_id
-WHERE o.concept_id in (@seizure_type, @medication)
-AND o.voided = 0;
+-- general_seizure_type and medications: grouped from the copy (P6)
 
 UPDATE epilepsy_export s
 INNER JOIN (
   SELECT encounter_id,
          group_concat(distinct value_coded_name(obs_id,'en') order by value_coded_name(obs_id,'en') separator ' | ') AS seizure_types
-  FROM temp_epilepsy_obs_list
+  FROM temp_epilepsy_obs
   WHERE concept_id = @seizure_type
   GROUP BY encounter_id) g ON g.encounter_id = s.encounter_id
 SET s.general_seizure_type = g.seizure_types;
@@ -115,7 +189,7 @@ UPDATE epilepsy_export s
 INNER JOIN (
   SELECT encounter_id,
          group_concat(distinct drugName(value_drug) order by drugName(value_drug) separator ' | ') AS drug_names
-  FROM temp_epilepsy_obs_list
+  FROM temp_epilepsy_obs
   WHERE concept_id = @medication
   GROUP BY encounter_id) g ON g.encounter_id = s.encounter_id
 SET s.medications = g.drug_names;
