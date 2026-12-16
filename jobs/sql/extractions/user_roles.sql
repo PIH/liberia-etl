@@ -50,8 +50,16 @@ SET
     ur.created_by = username(u.creator)
 ;
 
-UPDATE temp_user_roles ur SET ur.last_login_date = user_latest_login(ur.user_id);
-UPDATE temp_user_roles ur SET ur.num_logins_recorded = user_num_logins(ur.user_id);
+-- last login and number of logins, as user_latest_login() and user_num_logins(), in one grouped pass (P6)
+create index temp_user_roles_ui on temp_user_roles(user_id);
+UPDATE temp_user_roles ur SET ur.num_logins_recorded = 0;
+UPDATE temp_user_roles ur
+INNER JOIN (SELECT user_id, max(event_datetime) AS last_login_date, count(*) AS num_logins
+    FROM authentication_event_log
+    WHERE event_type = 'LOGIN_SUCCEEDED'
+    GROUP BY user_id) l ON l.user_id = ur.user_id
+SET ur.last_login_date = l.last_login_date,
+    ur.num_logins_recorded = l.num_logins;
 
 ALTER TABLE temp_user_roles DROP COLUMN user_id;
 

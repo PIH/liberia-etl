@@ -31,8 +31,16 @@ SELECT      u.user_id,
 FROM        users u
 ;
 
-UPDATE temp_users u SET u.last_login_date = user_latest_login(u.user_id);
-UPDATE temp_users u SET u.num_logins_recorded = user_num_logins(u.user_id);
+-- last login and number of logins, as user_latest_login() and user_num_logins(), in one grouped pass (P6)
+create index temp_users_ui on temp_users(user_id);
+UPDATE temp_users u SET u.num_logins_recorded = 0;
+UPDATE temp_users u
+INNER JOIN (SELECT user_id, max(event_datetime) AS last_login_date, count(*) AS num_logins
+    FROM authentication_event_log
+    WHERE event_type = 'LOGIN_SUCCEEDED'
+    GROUP BY user_id) l ON l.user_id = u.user_id
+SET u.last_login_date = l.last_login_date,
+    u.num_logins_recorded = l.num_logins;
 UPDATE temp_users u SET u.mfa_status = user_property_value(u.user_id, 'authentication.secondaryType', 'disabled');
 UPDATE temp_users u SET u.mfa_status = 'question' where u.mfa_status = 'secret';
 UPDATE temp_users u SET u.mfa_status = 'authenticator' where u.mfa_status = 'totp';
