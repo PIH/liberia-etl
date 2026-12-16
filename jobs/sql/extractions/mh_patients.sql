@@ -47,13 +47,67 @@ create index temp_mh_patients_pi on temp_mh_patients(patient_id);
 
 set @mh_identifier = '23507d1e-4f22-11ea-9717-645d86728797'; -- mental health patient assign number
 
-update temp_mh_patients set emr_id = patient_identifier(patient_id, @identifier_type);
-UPDATE temp_mh_patients SET mh_mrn = PATIENT_IDENTIFIER(patient_id, @mh_identifier);
-UPDATE temp_mh_patients SET community = PERSON_ADDRESS_ONE(patient_id);
-UPDATE temp_mh_patients SET district= person_address_city_village(patient_id);
-UPDATE temp_mh_patients SET county = person_address_state_province(patient_id);
+-- emr_id, mh_mrn and address: each patient's values found once from indexed copies, not looked up per enrollment (P6)
+drop temporary table if exists temp_mh_patient_values;
+create temporary table temp_mh_patient_values (patient_id int primary key, emr_id varchar(50), mh_mrn varchar(50), person_address_id int);
+insert into temp_mh_patient_values (patient_id)
+select distinct patient_id from temp_mh_patients;
 
-UPDATE temp_mh_patients SET current_age = current_age_in_years(patient_id);
+-- identifiers: the preferred, latest non-voided one of each type, as patient_identifier() picks it
+set @emr_id_type = (select patient_identifier_type_id from patient_identifier_type where uuid = @identifier_type);
+set @mh_identifier_type = (select patient_identifier_type_id from patient_identifier_type where uuid = @mh_identifier);
+drop temporary table if exists temp_mh_patient_identifier;
+create temporary table temp_mh_patient_identifier (index (patient_id, identifier_type, preferred, date_created, patient_identifier_id))
+select i.patient_id, i.identifier_type, i.preferred, i.date_created, i.patient_identifier_id, i.identifier
+from patient_identifier i
+inner join temp_mh_patient_values p on p.patient_id = i.patient_id
+where i.identifier_type in (@emr_id_type, @mh_identifier_type)
+and i.voided = 0;
+
+update temp_mh_patient_values p
+set p.emr_id =
+	(select i.identifier from temp_mh_patient_identifier i
+	where i.patient_id = p.patient_id and i.identifier_type = @emr_id_type
+	order by i.preferred desc, i.date_created desc, i.patient_identifier_id desc limit 1);
+
+update temp_mh_patient_values p
+set p.mh_mrn =
+	(select i.identifier from temp_mh_patient_identifier i
+	where i.patient_id = p.patient_id and i.identifier_type = @mh_identifier_type
+	order by i.preferred desc, i.date_created desc, i.patient_identifier_id desc limit 1);
+
+-- address: the preferred, latest non-voided one, as person_address_one() picks it
+drop temporary table if exists temp_mh_patient_address;
+create temporary table temp_mh_patient_address (index (person_id, preferred, date_created, person_address_id))
+select a.person_id, a.preferred, a.date_created, a.person_address_id
+from person_address a
+inner join temp_mh_patient_values p on p.patient_id = a.person_id
+where a.voided = 0;
+
+update temp_mh_patient_values p
+set p.person_address_id =
+	(select a.person_address_id from temp_mh_patient_address a
+	where a.person_id = p.patient_id
+	order by a.preferred desc, a.date_created desc, a.person_address_id desc limit 1);
+
+update temp_mh_patients t
+inner join temp_mh_patient_values p on p.patient_id = t.patient_id
+set t.emr_id = p.emr_id,
+	t.mh_mrn = p.mh_mrn;
+
+update temp_mh_patients t
+inner join temp_mh_patient_values p on p.patient_id = t.patient_id
+inner join person_address a on a.person_address_id = p.person_address_id
+set t.community = a.address1,
+	t.district = a.city_village,
+	t.county = a.state_province;
+
+-- age, gender (non-voided person, as gender()) and birthdate, joined rather than looked up per enrollment (P6)
+UPDATE temp_mh_patients t
+INNER JOIN person p ON p.person_id = t.patient_id
+SET t.current_age = TIMESTAMPDIFF(YEAR, p.birthdate, now()),
+	t.gender = if(p.voided = 0, p.gender, null),
+	t.dob = p.birthdate;
 
 
 DROP TABLE IF EXISTS temp_encounter;
@@ -95,11 +149,6 @@ set tmhp.index_desc =
        and (ifnull(c.date_enrolled, '1000-01-01') > ifnull(tmhp.date_enrolled, '1000-01-01')
             or (ifnull(c.date_enrolled, '1000-01-01') = ifnull(tmhp.date_enrolled, '1000-01-01')
                 and c.enrollment_id > tmhp.enrollment_id))) + 1;
-
-UPDATE temp_mh_patients tmh
-SET
-	tmh.gender = GENDER(tmh.patient_id),
-	tmh.dob = BIRTHDATE(tmh.patient_id);
 
 set @referred_by =  CONCEPT_FROM_MAPPING('PIH', '10647');
 set @referred_from = CONCEPT_FROM_MAPPING('PIH', '1272');
