@@ -20,25 +20,90 @@ referred_or_escorted   varchar(255),
 referred_by            varchar(255), 
 escorting_person_name  text,         
 escorting_person_phone text,
+creator                int,
 index_asc              int,
 index_desc             int);        
 
-INSERT INTO checkin_details(patient_id,emr_id,encounter_id, visit_id, encounter_datetime,encounter_location,datetime_entered,user_entered,encounter_provider)
+-- location name joined; emr_id, user entered and provider filled below, not looked up per row (P6)
+INSERT INTO checkin_details(patient_id,encounter_id, visit_id, encounter_datetime,encounter_location,datetime_entered,creator)
 SELECT 
-patient_id,
-patient_identifier(patient_id, '0bc545e0-f401-11e4-b939-0800200c9a66'),
-encounter_id,
-visit_id,
-encounter_datetime ,
-encounter_location_name(encounter_id),
-date_created,
-encounter_creator(encounter_id),
-provider(encounter_id)
-FROM encounter 
-WHERE encounter_type=@enctype
-AND voided = 0;
+e.patient_id,
+e.encounter_id,
+e.visit_id,
+e.encounter_datetime ,
+l.name,
+e.date_created,
+e.creator
+FROM encounter e
+LEFT OUTER JOIN location l ON l.location_id = e.location_id
+WHERE e.encounter_type=@enctype
+AND e.voided = 0;
 
 create index checkin_details_ei on checkin_details(encounter_id);
+create index checkin_details_pi on checkin_details(patient_id);
+create index checkin_details_ci on checkin_details(creator);
+
+-- emr_id: each patient's preferred, latest non-voided identifier of the type, as patient_identifier() picks it.
+-- The identifiers are copied once, then picked per patient from the indexed copy (P6)
+set @emr_id_type = (select patient_identifier_type_id from patient_identifier_type where uuid = '0bc545e0-f401-11e4-b939-0800200c9a66');
+drop temporary table if exists temp_checkin_emr_id;
+create temporary table temp_checkin_emr_id (patient_id int primary key, emr_id varchar(50));
+insert into temp_checkin_emr_id (patient_id)
+select distinct patient_id from checkin_details;
+
+drop temporary table if exists temp_checkin_identifier;
+create temporary table temp_checkin_identifier (index (patient_id, preferred, date_created, patient_identifier_id))
+select i.patient_id, i.preferred, i.date_created, i.patient_identifier_id, i.identifier
+from patient_identifier i
+inner join temp_checkin_emr_id p on p.patient_id = i.patient_id
+where i.identifier_type = @emr_id_type
+and i.voided = 0;
+
+update temp_checkin_emr_id p
+set p.emr_id =
+	(select i.identifier from temp_checkin_identifier i
+	where i.patient_id = p.patient_id
+	order by i.preferred desc, i.date_created desc, i.patient_identifier_id desc limit 1);
+
+update checkin_details t
+inner join temp_checkin_emr_id p on p.patient_id = t.patient_id
+set t.emr_id = p.emr_id;
+
+-- user entered: the encounter creator's name, as encounter_creator(), looked up once per creator (P6)
+drop temporary table if exists temp_checkin_creator;
+create temporary table temp_checkin_creator (creator int, user_entered text, index (creator));
+insert into temp_checkin_creator (creator)
+select distinct creator from checkin_details;
+update temp_checkin_creator c set c.user_entered = person_name_of_user(c.creator);
+
+update checkin_details t
+inner join temp_checkin_creator c on c.creator = t.creator
+set t.user_entered = c.user_entered;
+
+-- provider: the encounter's first non-voided provider that has a non-voided name (lowest encounter_provider_id),
+-- with that name's lowest person_name_id, as provider() picks them, found once (P6)
+drop temporary table if exists temp_checkin_provider_name;
+create temporary table temp_checkin_provider_name (provider_id int primary key, person_name_id int)
+select pv.provider_id, min(pn.person_name_id) as person_name_id
+from provider pv
+inner join person_name pn on pn.person_id = pv.person_id and pn.voided = 0
+group by pv.provider_id;
+
+drop temporary table if exists temp_checkin_first_provider;
+create temporary table temp_checkin_first_provider (encounter_id int primary key, encounter_provider_id int)
+select ep.encounter_id, min(ep.encounter_provider_id) as encounter_provider_id
+from encounter_provider ep
+inner join checkin_details t on t.encounter_id = ep.encounter_id
+inner join temp_checkin_provider_name n on n.provider_id = ep.provider_id
+where ep.voided = 0
+group by ep.encounter_id;
+
+update checkin_details t
+inner join temp_checkin_first_provider f on f.encounter_id = t.encounter_id
+inner join encounter_provider ep on ep.encounter_provider_id = f.encounter_provider_id
+inner join temp_checkin_provider_name n on n.provider_id = ep.provider_id
+inner join person_name pn on pn.person_name_id = n.person_name_id
+set t.encounter_provider = concat(pn.given_name, ' ', pn.family_name);
 
 set @reason_of_visit = concept_from_mapping('PIH','6189');
 set @referred_or_escorted = concept_from_mapping('PIH','6547');
