@@ -204,12 +204,21 @@ CREATE INDEX temp_obs_ci1 ON temp_obs(obs_group_id, concept_id);
 set @dx_order = concept_from_mapping('PIH', '7537');
 set @certainty = concept_from_mapping('PIH', '1379');
 
+-- each question's latest answer in the group (highest obs_id), not the alphabetically last name
+DROP TEMPORARY TABLE IF EXISTS temp_obs_latest;
+CREATE TEMPORARY TABLE temp_obs_latest (obs_id int primary key)
+select max(obs_id) as obs_id
+from temp_obs
+where concept_id in (@dx_order, @certainty)
+group by obs_group_id, concept_id;
+
 DROP TABLE IF EXISTS temp_obs_collated;
 CREATE TEMPORARY TABLE temp_obs_collated AS
 select obs_group_id,
 max(case when concept_id = @dx_order then concept_name(value_coded,@locale) end) "dx_order",
 max(case when concept_id = @certainty then concept_name(value_coded,@locale) end) "certainty"
 from temp_obs o 
+inner join temp_obs_latest l on l.obs_id = o.obs_id
 group by obs_group_id;
 
 create index temp_obs_collated_ogi on temp_obs_collated(obs_group_id);
