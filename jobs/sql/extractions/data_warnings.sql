@@ -48,9 +48,24 @@ other_details      text,
 PRIMARY KEY (data_warning_id));
 
 -- --------------------------------------------------------- registration field warnings
+-- lookups in variables, not calls per patient (P7)
+set @primary_emr_id_type_uuid =  metadata_uuid('org.openmrs.module.emrapi', 'emr.primaryIdentifierType');
+set @primary_emr_id_type = (select patient_identifier_type_id from patient_identifier_type where uuid = @primary_emr_id_type_uuid);
+
+-- unknown patients (a non-voided 'Unknown patient' attribute of any value, as unknown_patient()), found once
+-- rather than with a call per patient in each statement below (P6)
+select person_attribute_type_id into @unknown_patient_type from person_attribute_type where name = 'Unknown patient';
+drop temporary table if exists temp_unknown_patient;
+create temporary table temp_unknown_patient (patient_id int(11) primary key)
+select distinct person_id as patient_id from person_attribute
+where person_attribute_type_id = @unknown_patient_type
+and voided = 0;
+
+-- temp_reg_id breaks ties in the order temp_warnings is numbered in (P1), so each insert orders its rows
 drop temporary table if exists temp_reg;
 create temporary table temp_reg
-(patient_id      int(11),
+(temp_reg_id     int(11) not null auto_increment primary key,
+patient_id      int(11),
 warning_type     varchar(255),
 datetime_entered datetime,
 creator          int(11),
@@ -64,10 +79,10 @@ from patient p
 where p.voided = 0
 and not exists -- as patient_identifier(), without a call per patient
 	(select 1 from patient_identifier i
-	inner join patient_identifier_type it on it.patient_identifier_type_id = i.identifier_type
 	where i.patient_id = p.patient_id
 	and i.voided = 0
-	and it.uuid = metadata_uuid('org.openmrs.module.emrapi', 'emr.primaryIdentifierType'));
+	and i.identifier_type = @primary_emr_id_type)
+order by p.patient_id;
 
 insert into temp_reg (patient_id, datetime_entered, creator, warning_type)
 select patient_id, p.date_created, p.creator, 'blank birthdate'
@@ -75,14 +90,16 @@ from patient p
 inner join person ps on ps.person_id = p.patient_id
 where p.voided = 0
 and birthdate is null
-and unknown_patient(p.patient_id) is null;
+and not exists (select 1 from temp_unknown_patient u where u.patient_id = p.patient_id)
+order by p.patient_id;
 
 insert into temp_reg (patient_id, datetime_entered, creator, warning_type)
 select patient_id, p.date_created, p.creator, 'blank gender'
 from patient p
 inner join person ps on ps.person_id = p.patient_id
 where p.voided = 0 and gender is null
-and unknown_patient(p.patient_id) is null;
+and not exists (select 1 from temp_unknown_patient u where u.patient_id = p.patient_id)
+order by p.patient_id;
 
 insert into temp_reg (patient_id, datetime_entered, creator, warning_type, other_details)
 select patient_id, p.date_created, p.creator, 'death date before birthdate',
@@ -90,7 +107,8 @@ concat('death date: ', ps.death_date, ' | birth date: ', ps.birthdate)
 from patient p
 inner join person ps on ps.person_id = p.patient_id
 where p.voided = 0
-and ps.death_date < birthdate;
+and ps.death_date < birthdate
+order by p.patient_id;
 
 insert into temp_reg (patient_id, datetime_entered, creator, warning_type)
 select patient_id, p.date_created, p.creator, 'blank address'
@@ -100,7 +118,8 @@ and not exists
 	(select 1 from person_address pa
 	where pa.person_id = p.patient_id
 	and pa.voided = 0)
-and unknown_patient(p.patient_id) is null;
+and not exists (select 1 from temp_unknown_patient u where u.patient_id = p.patient_id)
+order by p.patient_id;
 
 -- each patient's preferred, latest non-voided address (as person_address_country() picks it), found once (P4)
 drop temporary table if exists temp_preferred_address;
@@ -120,7 +139,8 @@ inner join temp_preferred_address pa on pa.patient_id = p.patient_id
 left outer join person_address a on a.person_address_id = pa.person_address_id
 where p.voided = 0
 and (a.country is null
-	or (a.state_province is null and a.country = 'Liberia'));
+	or (a.state_province is null and a.country = 'Liberia'))
+order by p.patient_id;
 
 drop temporary table if exists temp_ids;
 CREATE TEMPORARY TABLE temp_ids AS
@@ -139,7 +159,8 @@ and not exists
 	(select 1 from person_name pn
 	where pn.person_id = p.patient_id
 	and pn.voided = 0)
-and unknown_patient(p.patient_id) is null;
+and not exists (select 1 from temp_unknown_patient u where u.patient_id = p.patient_id)
+order by p.patient_id;
 
 -- name record exists but is missing the given or family name (LIB-435)
 insert into temp_reg (patient_id, datetime_entered, creator, warning_type, other_details)
@@ -150,16 +171,19 @@ inner join person_name pn on pn.person_id = p.patient_id
 	and pn.voided = 0
 	and (nullif(trim(pn.given_name), '') is null or nullif(trim(pn.family_name), '') is null)
 where p.voided = 0
-and unknown_patient(p.patient_id) is null;
+and not exists (select 1 from temp_unknown_patient u where u.patient_id = p.patient_id)
+order by pn.person_name_id;
 
 insert into temp_reg (patient_id, datetime_entered, creator, warning_type)
 select patient_id, p.date_created, p.creator, 'unknown patient > 10 days'
 from patient p
 where p.voided = 0
-and unknown_patient(p.patient_id) is not null
-and datediff(now(), p.date_created) > 10;
+and exists (select 1 from temp_unknown_patient u where u.patient_id = p.patient_id)
+and datediff(now(), p.date_created) > 10
+order by p.patient_id;
 
 create index temp_reg_pi on temp_reg(patient_id);
+create index temp_reg_ei on temp_reg(encounter_id);
 
 -- link each registration warning to the patient's registration encounter
 -- (a patient should have only one, and if there are several, use the most recent)
@@ -187,7 +211,7 @@ set t.encounter_datetime = e.encounter_datetime;
 insert into temp_warnings (patient_id,datetime_entered, encounter_id, encounter_datetime, creator, warning_type, event_type, other_details)
 select patient_id,datetime_entered, encounter_id, encounter_datetime, creator, warning_type, 'patient registration', other_details
 from temp_reg
-order by patient_id, warning_type, other_details;
+order by patient_id, warning_type, other_details, temp_reg_id;
 
 -- --------------------------------------------------------- visits no encounters
 insert into temp_warnings (warning_type, event_type, patient_id, visit_id, creator, datetime_entered, visit_date_started, visit_date_stopped)
@@ -280,6 +304,7 @@ order by pp.patient_program_id, pp2.patient_program_id;
 -- any non-voided Mental Health program enrollment where the patient has no MH patient number
 set @mh_program_id = program('Mental Health');
 set @mh_identifier = '23507d1e-4f22-11ea-9717-645d86728797'; -- mental health patient assign number
+set @mh_identifier_type = (select patient_identifier_type_id from patient_identifier_type where uuid = @mh_identifier);
 insert into temp_warnings (warning_type, event_type, event_datetime, patient_id, patient_program_id, datetime_entered, creator, other_details)
 select 'blank mh_mrn', 'program enrollment', pp.date_enrolled, pp.patient_id, pp.patient_program_id, pp.date_created, pp.creator,
 	if(pp.date_completed is not null,
@@ -288,7 +313,11 @@ select 'blank mh_mrn', 'program enrollment', pp.date_enrolled, pp.patient_id, pp
 from patient_program pp
 where pp.program_id = @mh_program_id
 and pp.voided = 0
-and patient_identifier(pp.patient_id, @mh_identifier) is null
+and not exists -- as patient_identifier(pp.patient_id, @mh_identifier) is null, without a call per enrollment (P6)
+	(select 1 from patient_identifier i
+	where i.patient_id = pp.patient_id
+	and i.identifier_type = @mh_identifier_type
+	and i.voided = 0)
 order by pp.patient_program_id;
 
 -- --------------------------------------------------------- exclude voided patients (LIB-427)
@@ -301,10 +330,34 @@ where not exists
 	and p.voided = 0);
 
 -- ------------------------- common fields
--- emr_id
-set @primary_emr_id_type_uuid =  metadata_uuid('org.openmrs.module.emrapi', 'emr.primaryIdentifierType');
+create index temp_warnings_pi on temp_warnings(patient_id);
+create index temp_warnings_ei on temp_warnings(encounter_id);
+create index temp_warnings_ci on temp_warnings(creator);
+
+-- emr_id: each patient's preferred, latest non-voided primary identifier, as patient_identifier() picks it.
+-- The identifiers are copied once, then picked per patient from the indexed copy (P6)
+drop temporary table if exists temp_warnings_emr_id;
+create temporary table temp_warnings_emr_id (patient_id int(11) primary key, emr_id varchar(50));
+insert into temp_warnings_emr_id (patient_id)
+select distinct patient_id from temp_warnings where warning_type <> 'blank emr_id';
+
+drop temporary table if exists temp_warnings_identifier;
+create temporary table temp_warnings_identifier (index (patient_id, preferred, date_created, patient_identifier_id))
+select i.patient_id, i.preferred, i.date_created, i.patient_identifier_id, i.identifier
+from patient_identifier i
+inner join temp_warnings_emr_id p on p.patient_id = i.patient_id
+where i.identifier_type = @primary_emr_id_type
+and i.voided = 0;
+
+update temp_warnings_emr_id p
+set p.emr_id =
+	(select i.identifier from temp_warnings_identifier i
+	where i.patient_id = p.patient_id
+	order by i.preferred desc, i.date_created desc, i.patient_identifier_id desc limit 1);
+
 update temp_warnings t
-set emr_id = patient_identifier(patient_id, @primary_emr_id_type_uuid)
+inner join temp_warnings_emr_id p on p.patient_id = t.patient_id
+set t.emr_id = p.emr_id
 where t.warning_type <> 'blank emr_id';
 
 -- visit details
@@ -316,9 +369,16 @@ set t.visit_id = v.visit_id,
 	t.visit_date_stopped = v.date_stopped
 where t.encounter_id is not null;
 
--- user entered from creator
+-- user entered from creator, looked up once per user (P6)
+drop temporary table if exists temp_warnings_creator;
+create temporary table temp_warnings_creator (creator int(11), user_entered text, index (creator));
+insert into temp_warnings_creator (creator)
+select distinct creator from temp_warnings;
+update temp_warnings_creator c set c.user_entered = person_name_of_user(c.creator);
+
 update temp_warnings t
-set user_entered = person_name_of_user(creator);
+inner join temp_warnings_creator c on c.creator = t.creator
+set t.user_entered = c.user_entered;
 
 -- event datetime
 update temp_warnings t
