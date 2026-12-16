@@ -196,14 +196,23 @@ create index temp_obs_c1 on temp_obs(encounter_id, concept_id);
 set @civilStatus = concept_from_mapping('PIH','1054');
 set @occupation = concept_from_mapping('PIH','1304');
 
+-- each question's latest answer in the encounter (highest obs_id), not the alphabetically last name
+DROP TEMPORARY TABLE IF EXISTS temp_obs_latest;
+CREATE TEMPORARY TABLE temp_obs_latest (obs_id int primary key)
+select max(obs_id) as obs_id
+from temp_obs
+where concept_id in (@civilStatus, @occupation)
+group by encounter_id, concept_id;
+
 DROP TABLE IF EXISTS temp_obs_collated;
 CREATE TEMPORARY TABLE temp_obs_collated AS
 select encounter_id,
-max(case when concept_id = @civilStatus then concept_name(value_coded,@locale) end) "civil_status",
-max(case when concept_id = @occupation then concept_name(value_coded,@locale) end) "occupation",
+max(case when concept_id = @civilStatus and l.obs_id is not null then concept_name(value_coded,@locale) end) "civil_status",
+max(case when concept_id = @occupation and l.obs_id is not null then concept_name(value_coded,@locale) end) "occupation",
 max(o.date_created) "last_modified_obs_datetime"
 from temp_obs o 
 inner join temp_patients t on t.registration_encounter_id = o.encounter_id
+left outer join temp_obs_latest l on l.obs_id = o.obs_id
 where o.voided = 0 
 group by encounter_id;
 
