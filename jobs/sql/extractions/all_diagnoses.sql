@@ -235,9 +235,19 @@ CREATE TEMPORARY TABLE temp_dx_creator (creator int primary key, entered_by text
 INSERT INTO temp_dx_creator (creator)
 SELECT DISTINCT creator FROM temp_dx_encounter WHERE creator IS NOT NULL;
 
-UPDATE temp_dx_creator c
-JOIN users u ON u.user_id = c.creator
-SET c.entered_by = person_name(u.person_id);
+-- each user's preferred, latest non-voided name, as person_name() picks it: the users' names copied
+-- once, then picked per user from the indexed copy (P6)
+drop temporary table if exists temp_dx_creator_name;
+create temporary table temp_dx_creator_name (index (user_id, preferred, date_created, person_name_id))
+select u.user_id, pn.preferred, pn.date_created, pn.person_name_id, concat(pn.given_name, ' ', pn.family_name) as user_name
+from users u
+inner join person_name pn on pn.person_id = u.person_id and pn.voided = 0
+where u.user_id in (select creator from temp_dx_creator);
+update temp_dx_creator c
+set c.entered_by =
+	(select n.user_name from temp_dx_creator_name n
+	where n.user_id = c.creator
+	order by n.preferred desc, n.date_created desc, n.person_name_id desc limit 1);
 
 CREATE INDEX temp_dx_encounter_ci ON temp_dx_encounter(creator);
 
@@ -356,8 +366,19 @@ SELECT DISTINCT diagnosis_concept FROM all_diagnosis;
 
 CREATE INDEX temp_dx_patient_dc ON temp_dx_concept(diagnosis_concept);
 
-UPDATE temp_dx_concept
-SET icd10_code = retrieveICD10(diagnosis_concept);
+-- ICD-10 code, as retrieveICD10(): the lowest ICD-10-WHO code mapped to the concept, preferring SAME-AS mappings,
+-- found in one grouped pass (P6). The 1-character rank prefix makes min() order by rank, then code.
+UPDATE temp_dx_concept t
+INNER JOIN (SELECT crm.concept_id,
+		substring(min(concat(if(cmt.uuid = '35543629-7d8c-11e1-909d-c80aa9edcf4e', '0', '1'), crt.code)), 2) AS code
+	FROM concept_reference_term crt
+	INNER JOIN concept_reference_map crm ON crm.concept_reference_term_id = crt.concept_reference_term_id
+	INNER JOIN concept_reference_source crs ON crt.concept_source_id = crs.concept_source_id AND crs.retired = 0
+	INNER JOIN concept_map_type cmt ON cmt.concept_map_type_id = crm.concept_map_type_id
+	WHERE crt.retired = 0
+	AND crs.name = 'ICD-10-WHO'
+	GROUP BY crm.concept_id) i ON i.concept_id = t.diagnosis_concept
+SET t.icd10_code = i.code;
 
 -- Flags: the sets' concept ids in variables, not looked up in each row's SET (P7)
 SELECT concept_id INTO @non_diagnoses
@@ -374,17 +395,31 @@ set @ed_set = concept_from_mapping('PIH', '7934');
 set @age_restricted_set = concept_from_mapping('PIH', '7677');
 set @oncology_set = concept_from_mapping('PIH', '8934');
 
-UPDATE temp_dx_concept SET notifiable = concept_in_set(diagnosis_concept, @notifiable_set);
-UPDATE temp_dx_concept SET womens_health = concept_in_set(diagnosis_concept, @womens_health_set);
-UPDATE temp_dx_concept SET urgent = concept_in_set(diagnosis_concept, @urgent_set);
-UPDATE temp_dx_concept SET psychological = concept_in_set(diagnosis_concept, @psychological_set);
-UPDATE temp_dx_concept SET pediatric = concept_in_set(diagnosis_concept, @pediatric_set);
-UPDATE temp_dx_concept SET outpatient = concept_in_set(diagnosis_concept, @outpatient_set);
-UPDATE temp_dx_concept SET ncd = concept_in_set(diagnosis_concept, @ncd_set);
-UPDATE temp_dx_concept SET non_diagnosis = concept_in_set(diagnosis_concept, @non_diagnoses);
-UPDATE temp_dx_concept SET ed = concept_in_set(diagnosis_concept, @ed_set);
-UPDATE temp_dx_concept SET age_restricted = concept_in_set(diagnosis_concept, @age_restricted_set);
-UPDATE temp_dx_concept SET oncology = concept_in_set(diagnosis_concept, @oncology_set);
+-- set membership, as concept_in_set(): 1 if the concept is in the set or in a set within it, otherwise null.
+-- The sets' members (and their sets' members) are listed once, then joined (P6)
+DROP TEMPORARY TABLE IF EXISTS temp_dx_set_member;
+CREATE TEMPORARY TABLE temp_dx_set_member (concept_set int, concept_id int, primary key (concept_set, concept_id));
+INSERT IGNORE INTO temp_dx_set_member (concept_set, concept_id)
+SELECT cs.concept_set, cs.concept_id
+FROM concept_set cs
+WHERE cs.concept_set IN (@notifiable_set, @womens_health_set, @urgent_set, @psychological_set, @pediatric_set, @outpatient_set, @ncd_set, @non_diagnoses, @ed_set, @age_restricted_set, @oncology_set);
+INSERT IGNORE INTO temp_dx_set_member (concept_set, concept_id)
+SELECT cs.concept_set, cs2.concept_id
+FROM concept_set cs
+INNER JOIN concept_set cs2 ON cs2.concept_set = cs.concept_id
+WHERE cs.concept_set IN (@notifiable_set, @womens_health_set, @urgent_set, @psychological_set, @pediatric_set, @outpatient_set, @ncd_set, @non_diagnoses, @ed_set, @age_restricted_set, @oncology_set);
+
+UPDATE temp_dx_concept t INNER JOIN temp_dx_set_member m ON m.concept_set = @notifiable_set AND m.concept_id = t.diagnosis_concept SET t.notifiable = 1;
+UPDATE temp_dx_concept t INNER JOIN temp_dx_set_member m ON m.concept_set = @womens_health_set AND m.concept_id = t.diagnosis_concept SET t.womens_health = 1;
+UPDATE temp_dx_concept t INNER JOIN temp_dx_set_member m ON m.concept_set = @urgent_set AND m.concept_id = t.diagnosis_concept SET t.urgent = 1;
+UPDATE temp_dx_concept t INNER JOIN temp_dx_set_member m ON m.concept_set = @psychological_set AND m.concept_id = t.diagnosis_concept SET t.psychological = 1;
+UPDATE temp_dx_concept t INNER JOIN temp_dx_set_member m ON m.concept_set = @pediatric_set AND m.concept_id = t.diagnosis_concept SET t.pediatric = 1;
+UPDATE temp_dx_concept t INNER JOIN temp_dx_set_member m ON m.concept_set = @outpatient_set AND m.concept_id = t.diagnosis_concept SET t.outpatient = 1;
+UPDATE temp_dx_concept t INNER JOIN temp_dx_set_member m ON m.concept_set = @ncd_set AND m.concept_id = t.diagnosis_concept SET t.ncd = 1;
+UPDATE temp_dx_concept t INNER JOIN temp_dx_set_member m ON m.concept_set = @non_diagnoses AND m.concept_id = t.diagnosis_concept SET t.non_diagnosis = 1;
+UPDATE temp_dx_concept t INNER JOIN temp_dx_set_member m ON m.concept_set = @ed_set AND m.concept_id = t.diagnosis_concept SET t.ed = 1;
+UPDATE temp_dx_concept t INNER JOIN temp_dx_set_member m ON m.concept_set = @age_restricted_set AND m.concept_id = t.diagnosis_concept SET t.age_restricted = 1;
+UPDATE temp_dx_concept t INNER JOIN temp_dx_set_member m ON m.concept_set = @oncology_set AND m.concept_id = t.diagnosis_concept SET t.oncology = 1;
 
 update all_diagnosis d 
 inner join temp_dx_concept t on t.diagnosis_concept = d.diagnosis_concept
