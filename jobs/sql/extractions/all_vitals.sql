@@ -110,7 +110,19 @@ provider_name					VARCHAR(255)
 INSERT INTO temp_providers(provider_id)
 select distinct provider_id from temp_vitals tv;
 
-update temp_providers t set provider_name = provider_name_from_provider_id(provider_id);	
+-- each provider's preferred, latest non-voided name, as provider_name_from_provider_id() picks it: the providers'
+-- names copied once, then picked per provider from the indexed copy (P6)
+drop temporary table if exists temp_providers_name;
+create temporary table temp_providers_name (index (provider_id, preferred, date_created, person_name_id))
+select p.provider_id, pn.preferred, pn.date_created, pn.person_name_id, concat(pn.given_name, ' ', pn.family_name) as provider_name
+from provider p
+inner join person_name pn on pn.person_id = p.person_id and pn.voided = 0
+where p.provider_id in (select provider_id from temp_providers);
+update temp_providers t
+set t.provider_name =
+	(select n.provider_name from temp_providers_name n
+	where n.provider_id = t.provider_id
+	order by n.preferred desc, n.date_created desc, n.person_name_id desc limit 1);
 
 CREATE INDEX temp_providers_p ON temp_providers(provider_id);
 
@@ -129,7 +141,9 @@ location_name	VARCHAR(255)
 INSERT INTO temp_locations(location_id)
 select distinct encounter_location_id from temp_vitals tv;
 
-update temp_locations t set location_name  = location_name(location_id);	
+update temp_locations t
+inner join location l on l.location_id = t.location_id
+set t.location_name = l.name;
 
 CREATE INDEX temp_locations_l ON temp_locations (location_id);
 
@@ -148,7 +162,10 @@ user_entered				VARCHAR(255)
 INSERT INTO temp_creators(creator)
 select distinct creator from temp_vitals tv;
 
-update temp_creators t set user_entered  = username(creator);	
+-- as username(), joined (P6)
+update temp_creators t
+inner join users u on u.user_id = t.creator
+set t.user_entered = ifnull(u.username, u.system_id);
 
 CREATE INDEX temp_creators_c ON temp_creators (creator);
 
