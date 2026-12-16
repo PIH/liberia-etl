@@ -126,17 +126,25 @@ SET age_at_encounter = TIMESTAMPDIFF(YEAR, birthdate, encounter_datetime);
 set @disposition_concept_id = concept_from_mapping('PIH','8620');
 DROP TEMPORARY TABLE IF EXISTS temp_obs;
 CREATE TEMPORARY TABLE temp_obs
-select encounter_id, concept_id, value_coded, value_datetime
+select obs_id, encounter_id, concept_id, value_coded, value_datetime
 from obs
 where concept_id in (@next_appt_date_concept_id, @disposition_concept_id)
   and voided = 0;
+
+-- each question's latest answer in the encounter (highest obs_id), not the latest date or alphabetically last name
+DROP TEMPORARY TABLE IF EXISTS temp_obs_latest;
+CREATE TEMPORARY TABLE temp_obs_latest (obs_id int primary key)
+select max(obs_id) as obs_id
+from temp_obs
+group by encounter_id, concept_id;
 
 DROP TEMPORARY TABLE IF EXISTS temp_obs_collated;
 CREATE TEMPORARY TABLE temp_obs_collated
 select encounter_id,
 max(case when concept_id = @next_appt_date_concept_id then value_datetime end) "next_appt_date",
 max(case when concept_id = @disposition_concept_id then concept_name(value_coded, @locale) end) "disposition"
-from temp_obs
+from temp_obs o
+inner join temp_obs_latest l on l.obs_id = o.obs_id
 group by encounter_id;
 
 create index temp_obs_collated_ei on temp_obs_collated(encounter_id);
