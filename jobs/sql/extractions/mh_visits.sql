@@ -41,27 +41,96 @@ create temporary table temp_mh_visits (
     counselling_plan text,
     index_asc int,
     index_desc int,
-    return_visit_date date
+    return_visit_date date,
+    creator int
 );
 
 DROP TABLE IF EXISTS temp_encounter;
 CREATE TEMPORARY TABLE temp_encounter AS
-SELECT patient_id, encounter_id, encounter_datetime, creator, encounter_type
+SELECT patient_id, encounter_id, encounter_datetime, creator, encounter_type, date_created
 FROM encounter e
 WHERE e.encounter_type in (@mh_consult, @mh_intake)
 AND e.voided =0;
 
-insert into temp_mh_visits (patient_id, emr_id, encounter_type, encounter_id, encounter_date)
+-- encounter type name joined rather than looked up per row (P6); visits_id in a stated order (P1)
+insert into temp_mh_visits (patient_id, encounter_type, encounter_id, encounter_date, date_entered, creator)
 select
 e.patient_id,
-patient_identifier(patient_id, @identifier_type),
-encounter_type_name_from_id(e.encounter_type),
+et.name,
 e.encounter_id,
-e.encounter_datetime
-from temp_encounter e;
+e.encounter_datetime,
+e.date_created,
+e.creator
+from temp_encounter e
+left outer join encounter_type et on et.encounter_type_id = e.encounter_type
+order by e.encounter_id;
 
 create index temp_mh_visits_ei on temp_mh_visits(encounter_id);
 create index temp_encounter_ci1 on temp_encounter(encounter_id);
+create index temp_mh_visits_pi on temp_mh_visits(patient_id);
+create index temp_mh_visits_ci on temp_mh_visits(creator);
+
+-- emr_id: each patient's preferred, latest non-voided identifier of the type, as patient_identifier() picks it.
+-- The identifiers are copied once, then picked per patient from the indexed copy (P6)
+set @emr_id_type = (select patient_identifier_type_id from patient_identifier_type where uuid = @identifier_type);
+drop temporary table if exists temp_mh_visits_emr_id;
+create temporary table temp_mh_visits_emr_id (patient_id int primary key, emr_id varchar(50));
+insert into temp_mh_visits_emr_id (patient_id)
+select distinct patient_id from temp_mh_visits;
+
+drop temporary table if exists temp_mh_visits_identifier;
+create temporary table temp_mh_visits_identifier (index (patient_id, preferred, date_created, patient_identifier_id))
+select i.patient_id, i.preferred, i.date_created, i.patient_identifier_id, i.identifier
+from patient_identifier i
+inner join temp_mh_visits_emr_id p on p.patient_id = i.patient_id
+where i.identifier_type = @emr_id_type
+and i.voided = 0;
+
+update temp_mh_visits_emr_id p
+set p.emr_id =
+	(select i.identifier from temp_mh_visits_identifier i
+	where i.patient_id = p.patient_id
+	order by i.preferred desc, i.date_created desc, i.patient_identifier_id desc limit 1);
+
+update temp_mh_visits t
+inner join temp_mh_visits_emr_id p on p.patient_id = t.patient_id
+set t.emr_id = p.emr_id;
+
+-- provider: the encounter's first non-voided provider that has a non-voided name (lowest encounter_provider_id),
+-- with that name's lowest person_name_id, as provider() picks them, found once (P6)
+drop temporary table if exists temp_mh_visits_provider_name;
+create temporary table temp_mh_visits_provider_name (provider_id int primary key, person_name_id int)
+select pv.provider_id, min(pn.person_name_id) as person_name_id
+from provider pv
+inner join person_name pn on pn.person_id = pv.person_id and pn.voided = 0
+group by pv.provider_id;
+
+drop temporary table if exists temp_mh_visits_first_provider;
+create temporary table temp_mh_visits_first_provider (encounter_id int primary key, encounter_provider_id int)
+select ep.encounter_id, min(ep.encounter_provider_id) as encounter_provider_id
+from encounter_provider ep
+inner join temp_encounter e on e.encounter_id = ep.encounter_id
+inner join temp_mh_visits_provider_name n on n.provider_id = ep.provider_id
+where ep.voided = 0
+group by ep.encounter_id;
+
+update temp_mh_visits t
+inner join temp_mh_visits_first_provider f on f.encounter_id = t.encounter_id
+inner join encounter_provider ep on ep.encounter_provider_id = f.encounter_provider_id
+inner join temp_mh_visits_provider_name n on n.provider_id = ep.provider_id
+inner join person_name pn on pn.person_name_id = n.person_name_id
+set t.provider = concat(pn.given_name, ' ', pn.family_name);
+
+-- user entered: the encounter creator's name, as encounter_creator(), looked up once per creator (P6)
+drop temporary table if exists temp_mh_visits_creator;
+create temporary table temp_mh_visits_creator (creator int, user_entered text, index (creator));
+insert into temp_mh_visits_creator (creator)
+select distinct creator from temp_mh_visits;
+update temp_mh_visits_creator c set c.user_entered = person_name_of_user(c.creator);
+
+update temp_mh_visits t
+inner join temp_mh_visits_creator c on c.creator = t.creator
+set t.user_entered = c.user_entered;
 
 DROP TABLE IF EXISTS temp_obs;
 CREATE TEMPORARY TABLE temp_obs AS
@@ -78,100 +147,126 @@ DROP TEMPORARY TABLE IF EXISTS temp_obs_latest;
 create temporary table temp_obs_latest (obs_id int primary key)
 select max(obs_id) as obs_id from temp_obs group by encounter_id, concept_id;
 
-update temp_mh_visits tmhv set emr_id = patient_identifier(patient_id, @identifier_type);
+-- lookups in variables, not calls in the statements (P7)
+set @illicit_drugs = concept_from_mapping('PIH', '2546');
+set @alcohol_use = concept_from_mapping('PIH', '1552');
+set @tobacco = concept_from_mapping('PIH', '2545');
+set @tsq = concept_from_mapping('PIH', '14668');
+set @gad_7 = concept_from_mapping('PIH', '11733');
+set @phq_9 = concept_from_mapping('PIH', '11586');
+set @cage = concept_from_mapping('PIH', '14641');
+set @cgi = concept_from_mapping('PIH', '14670');
+set @suicidal_ideation = concept_from_mapping('PIH', '10633');
+set @homicidal_ideation = concept_from_mapping('PIH', '14108');
+set @cf_concentration = concept_from_mapping('PIH', '14271');
+set @whodas = concept_from_mapping('PIH', '10589');
+set @cf_memory = concept_from_mapping('PIH', '14272');
+set @cf_judgement = concept_from_mapping('PIH', '14110');
+set @cf_insight = concept_from_mapping('PIH', '14109');
+set @suicidality_screening = concept_from_mapping('PIH', '10648');
+set @suicide_risk_result = concept_from_mapping('PIH', '12376');
+set @counselling_plan = concept_from_mapping('PIH', '14479');
+set @ms_mood = concept_from_mapping('PIH', '14131');
+set @ms_appearance_posture = concept_from_mapping('PIH', '14126');
+set @ms_speech = concept_from_mapping('PIH', '14286');
+set @ms_affect = concept_from_mapping('PIH', '14155');
+set @ms_thought_process = concept_from_mapping('PIH', '14156');
+set @ms_thought_perceptual_content = concept_from_mapping('PIH', '14259');
+set @cf_consciousness_orient = concept_from_mapping('PIH', '14107');
+set @return_visit_date = concept_from_mapping('PIH', '5096');
+set @yes = concept_from_mapping('PIH', 'YES');
+set @no = concept_from_mapping('PIH', 'NO');
 
 UPDATE temp_mh_visits tmhv
 INNER JOIN temp_obs o ON tmhv.encounter_id = o.encounter_id
 INNER JOIN temp_obs_latest l ON l.obs_id = o.obs_id
-AND o.concept_id = CONCEPT_FROM_MAPPING('PIH', '2546')
+AND o.concept_id = @illicit_drugs
 SET tmhv.illicit_drugs_use = CONCEPT_NAME(value_coded, 'en');
 
 UPDATE temp_mh_visits tmhv
 INNER JOIN temp_obs o ON tmhv.encounter_id = o.encounter_id
 INNER JOIN temp_obs_latest l ON l.obs_id = o.obs_id
-AND o.concept_id = CONCEPT_FROM_MAPPING('PIH', '1552')
+AND o.concept_id = @alcohol_use
 SET tmhv.alcohol_use = CONCEPT_NAME(value_coded, 'en');
 
 UPDATE temp_mh_visits tmhv
 INNER JOIN temp_obs o ON tmhv.encounter_id = o.encounter_id
 INNER JOIN temp_obs_latest l ON l.obs_id = o.obs_id
-AND o.concept_id = CONCEPT_FROM_MAPPING('PIH', '2545')
+AND o.concept_id = @tobacco
 SET tmhv.tobacco = CONCEPT_NAME(value_coded, 'en');
 
 UPDATE temp_mh_visits tmhv
-SET tmhv.tsq_score = obs_value_numeric_from_temp(encounter_id,'PIH', '14668');
+SET tmhv.tsq_score = obs_value_numeric_from_temp_using_concept_id(encounter_id, @tsq);
 
 UPDATE temp_mh_visits tmhv
-SET tmhv.gad_7_score = obs_value_numeric_from_temp(encounter_id,'PIH', '11733');
+SET tmhv.gad_7_score = obs_value_numeric_from_temp_using_concept_id(encounter_id, @gad_7);
 
 UPDATE temp_mh_visits tmhv
-SET tmhv.phq_9_score = obs_value_numeric_from_temp(encounter_id,'PIH', '11586');
+SET tmhv.phq_9_score = obs_value_numeric_from_temp_using_concept_id(encounter_id, @phq_9);
 
 UPDATE temp_mh_visits tmhv
-SET tmhv.cage_score = obs_value_numeric_from_temp(encounter_id,'PIH', '14641');
+SET tmhv.cage_score = obs_value_numeric_from_temp_using_concept_id(encounter_id, @cage);
 
 UPDATE temp_mh_visits tmhv
-SET tmhv.cgi = obs_value_numeric_from_temp(encounter_id,'PIH', '14670');
+SET tmhv.cgi = obs_value_numeric_from_temp_using_concept_id(encounter_id, @cgi);
 
 UPDATE temp_mh_visits tmhv
 INNER JOIN temp_obs o ON tmhv.encounter_id = o.encounter_id
 INNER JOIN temp_obs_latest l ON l.obs_id = o.obs_id
-AND o.concept_id = CONCEPT_FROM_MAPPING('PIH', '10633')
+AND o.concept_id = @suicidal_ideation
 SET tmhv.suicidal_ideation = CONCEPT_NAME(o.value_coded, 'en');
 
 UPDATE temp_mh_visits tmhv
 INNER JOIN temp_obs o ON tmhv.encounter_id = o.encounter_id
 INNER JOIN temp_obs_latest l ON l.obs_id = o.obs_id
-AND o.concept_id = CONCEPT_FROM_MAPPING('PIH', '14108')
+AND o.concept_id = @homicidal_ideation
 SET tmhv.homicidal_ideation = CONCEPT_NAME(o.value_coded, 'en');
-
-update temp_mh_visits set provider = provider(encounter_id);
-update temp_mh_visits set user_entered = encounter_creator(encounter_id);
 
 UPDATE temp_mh_visits tmhv
 INNER JOIN temp_obs o ON tmhv.encounter_id = o.encounter_id
 INNER JOIN temp_obs_latest l ON l.obs_id = o.obs_id
-AND o.concept_id = CONCEPT_FROM_MAPPING('PIH', '14271')
+AND o.concept_id = @cf_concentration
 SET tmhv.cf_concentration = CONCEPT_NAME(o.value_coded, 'en');
 
 UPDATE temp_mh_visits tmhv
 INNER JOIN temp_obs o ON tmhv.encounter_id = o.encounter_id
 INNER JOIN temp_obs_latest l ON l.obs_id = o.obs_id
-AND o.concept_id = CONCEPT_FROM_MAPPING('PIH', '10589')
+AND o.concept_id = @whodas
 SET tmhv.whodas_score = o.value_numeric;
 
 UPDATE temp_mh_visits tmhv
 INNER JOIN temp_obs o ON tmhv.encounter_id = o.encounter_id
 INNER JOIN temp_obs_latest l ON l.obs_id = o.obs_id
-AND o.concept_id = CONCEPT_FROM_MAPPING('PIH', '14272')
+AND o.concept_id = @cf_memory
 SET tmhv.cf_memory = CONCEPT_NAME(o.value_coded, 'en');
 
 UPDATE temp_mh_visits tmhv
 INNER JOIN temp_obs o ON tmhv.encounter_id = o.encounter_id
 INNER JOIN temp_obs_latest l ON l.obs_id = o.obs_id
-AND o.concept_id = CONCEPT_FROM_MAPPING('PIH', '14110')
+AND o.concept_id = @cf_judgement
 SET tmhv.cf_judgement = CONCEPT_NAME(o.value_coded, 'en');
 
 UPDATE temp_mh_visits tmhv
 INNER JOIN temp_obs o ON tmhv.encounter_id = o.encounter_id
 INNER JOIN temp_obs_latest l ON l.obs_id = o.obs_id
-AND o.concept_id = CONCEPT_FROM_MAPPING('PIH', '14109')
+AND o.concept_id = @cf_insight
 SET tmhv.cf_insight = CONCEPT_NAME(o.value_coded, 'en');
 
 UPDATE temp_mh_visits tmhv
 INNER JOIN temp_obs o ON tmhv.encounter_id = o.encounter_id
 INNER JOIN temp_obs_latest l ON l.obs_id = o.obs_id
-AND o.concept_id = CONCEPT_FROM_MAPPING('PIH', '10648')
-SET tmhv.suicidality_screening = value_coded_as_boolean(o.obs_id);
+AND o.concept_id = @suicidality_screening
+-- as value_coded_as_boolean(), from the row already joined rather than obs (P6)
+SET tmhv.suicidality_screening = case o.value_coded when @yes then 1 when @no then 0 end;
 
 UPDATE temp_mh_visits tmhv
 INNER JOIN temp_obs o ON tmhv.encounter_id = o.encounter_id
 INNER JOIN temp_obs_latest l ON l.obs_id = o.obs_id
-AND o.concept_id = CONCEPT_FROM_MAPPING('PIH', '12376')
+AND o.concept_id = @suicide_risk_result
 SET tmhv.result_of_suicide_risk_evaluation = CONCEPT_NAME(o.value_coded, 'en');
 
 UPDATE temp_mh_visits tmhv
-SET tmhv.counselling_plan = obs_value_text_from_temp(encounter_id, 'PIH', '14479');
+SET tmhv.counselling_plan = obs_value_text_from_temp_using_concept_id(encounter_id, @counselling_plan);
 
 -- index_asc / index_desc = 1 + the number of the patient's visits that come before it in that order,
 -- counted against a copy (a temporary table can't be opened twice in one statement)
@@ -194,30 +289,27 @@ set tmhv.index_desc =
             or (c.encounter_date = tmhv.encounter_date and c.encounter_id > tmhv.encounter_id))) + 1;
 
 update temp_mh_visits tmhv
-set tmhv.ms_mood = obs_value_coded_list_from_temp(encounter_id, 'PIH','14131','en');
+set tmhv.ms_mood = obs_value_coded_list_from_temp_using_concept_id(encounter_id, @ms_mood,'en');
 
 update temp_mh_visits tmhv
-set tmhv.ms_appearance_posture = obs_value_coded_list_from_temp(encounter_id, 'PIH','14126','en');
+set tmhv.ms_appearance_posture = obs_value_coded_list_from_temp_using_concept_id(encounter_id, @ms_appearance_posture,'en');
 
 update temp_mh_visits tmhv
-set tmhv.ms_speech = obs_value_coded_list_from_temp(encounter_id,'PIH','14286', 'en');
+set tmhv.ms_speech = obs_value_coded_list_from_temp_using_concept_id(encounter_id, @ms_speech, 'en');
 
 update temp_mh_visits tmhv
-set tmhv.ms_affect = obs_value_coded_list_from_temp(encounter_id, 'PIH','14155','en');
+set tmhv.ms_affect = obs_value_coded_list_from_temp_using_concept_id(encounter_id, @ms_affect,'en');
 
 update temp_mh_visits tmhv
-set tmhv.ms_thought_process = obs_value_coded_list_from_temp(encounter_id, 'PIH','14156','en');
+set tmhv.ms_thought_process = obs_value_coded_list_from_temp_using_concept_id(encounter_id, @ms_thought_process,'en');
 
 update temp_mh_visits tmhv
-set tmhv.ms_thought_perceptual_content = obs_value_coded_list_from_temp(encounter_id, 'PIH','14259','en');
+set tmhv.ms_thought_perceptual_content = obs_value_coded_list_from_temp_using_concept_id(encounter_id, @ms_thought_perceptual_content,'en');
 
 update temp_mh_visits tmhv
-set tmhv.cf_consciousness_orient = obs_value_coded_list_from_temp(encounter_id, 'PIH','14107','en');
+set tmhv.cf_consciousness_orient = obs_value_coded_list_from_temp_using_concept_id(encounter_id, @cf_consciousness_orient,'en');
 
-update temp_mh_visits tmhv
-set tmhv.date_entered = encounter_date_created(encounter_id);
-
-UPDATE temp_mh_visits tmhv SET tmhv.return_visit_date=obs_value_datetime_from_temp(encounter_id, 'PIH','5096');
+UPDATE temp_mh_visits tmhv SET tmhv.return_visit_date=obs_value_datetime_from_temp_using_concept_id(encounter_id, @return_visit_date);
 
 select
     concat(@partition,"-",patient_id) patient_id,
