@@ -109,7 +109,19 @@ select distinct visit_creator from temp_visits;
 
 CREATE INDEX temp_users_c ON temp_users(creator);
 
-update temp_users t set creator_name  = person_name_of_user(creator);	
+-- each user's preferred, latest non-voided name, as person_name_of_user() picks it: the users' names copied
+-- once, then picked per user from the indexed copy (P6)
+drop temporary table if exists temp_users_name;
+create temporary table temp_users_name (index (user_id, preferred, date_created, person_name_id))
+select u.user_id, pn.preferred, pn.date_created, pn.person_name_id, concat(pn.given_name, ' ', pn.family_name) as user_name
+from users u
+inner join person_name pn on pn.person_id = u.person_id and pn.voided = 0
+where u.user_id in (select creator from temp_users);
+update temp_users c
+set c.creator_name =
+	(select n.user_name from temp_users_name n
+	where n.user_id = c.creator
+	order by n.preferred desc, n.date_created desc, n.person_name_id desc limit 1);
 
 update temp_visits tv 
 inner join temp_users tu on tu.creator = tv.visit_creator
