@@ -43,6 +43,9 @@ and e.voided = 0
 order by e.encounter_id; -- all_vitals_id is output: number the rows in a stated order (P1)
 
 create index temp_vitals_ei on temp_vitals(encounter_id);
+create index temp_vitals_pi on temp_vitals(patient_id);
+create index temp_vitals_li on temp_vitals(encounter_location_id);
+create index temp_vitals_ci on temp_vitals(creator);
 
 -- emr_id
 DROP TEMPORARY TABLE IF EXISTS temp_identifiers;
@@ -55,9 +58,25 @@ emr_id							VARCHAR(25)
 INSERT INTO temp_identifiers(patient_id)
 select distinct patient_id from temp_vitals;
 
-update temp_identifiers t set emr_id  = patient_identifier(patient_id, metadata_uuid('org.openmrs.module.emrapi', 'emr.primaryIdentifierType'));	
-
 CREATE INDEX temp_identifiers_p ON temp_identifiers (patient_id);
+
+-- each patient's preferred, latest non-voided primary identifier, as patient_identifier() picks it, from an
+-- indexed copy of the identifiers rather than a lookup per patient (P6, P7)
+set @primary_emr_id = metadata_uuid('org.openmrs.module.emrapi', 'emr.primaryIdentifierType');
+set @emr_id_type = (select patient_identifier_type_id from patient_identifier_type where uuid = @primary_emr_id);
+DROP TEMPORARY TABLE IF EXISTS temp_vitals_identifier;
+CREATE TEMPORARY TABLE temp_vitals_identifier (index (patient_id, preferred, date_created, patient_identifier_id))
+select i.patient_id, i.preferred, i.date_created, i.patient_identifier_id, i.identifier
+from patient_identifier i
+inner join temp_identifiers p on p.patient_id = i.patient_id
+where i.identifier_type = @emr_id_type
+and i.voided = 0;
+
+update temp_identifiers t
+set t.emr_id =
+	(select i.identifier from temp_vitals_identifier i
+	where i.patient_id = t.patient_id
+	order by i.preferred desc, i.date_created desc, i.patient_identifier_id desc limit 1);
 
 update temp_vitals tv 
 inner join temp_identifiers ti on ti.patient_id = tv.patient_id
@@ -78,6 +97,8 @@ update temp_vitals tv
 inner join temp_first_provider f on f.encounter_id = tv.encounter_id
 inner join encounter_provider ep on ep.encounter_provider_id = f.encounter_provider_id
 set tv.provider_id = ep.provider_id ;
+
+create index temp_vitals_pvi on temp_vitals(provider_id);
 
 DROP TEMPORARY TABLE IF EXISTS temp_providers;
 CREATE TEMPORARY TABLE temp_providers
