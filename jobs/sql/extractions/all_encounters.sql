@@ -231,6 +231,7 @@ create temporary table temp_other_modifier_obs (index (creator))
 select o.encounter_id, o.creator, date(o.date_created) as date_modified
 from obs o 
 inner join temp_all_encounters t where t.encounter_id = o.encounter_id  and o.creator <> t.creator
+and o.voided = 0
 group by o.encounter_id, o.creator, date(o.date_created);
 
 drop temporary table if exists temp_other_modifier_names;
