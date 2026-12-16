@@ -78,7 +78,19 @@ drop temporary table if exists temp_epilepsy_creator;
 create temporary table temp_epilepsy_creator (creator int, user_entered text, index (creator));
 insert into temp_epilepsy_creator (creator)
 select distinct creator from epilepsy_export;
-update temp_epilepsy_creator c set c.user_entered = person_name_of_user(c.creator);
+-- each user's preferred, latest non-voided name, as person_name_of_user() picks it: the users' names copied
+-- once, then picked per user from the indexed copy (P6)
+drop temporary table if exists temp_epilepsy_creator_name;
+create temporary table temp_epilepsy_creator_name (index (user_id, preferred, date_created, person_name_id))
+select u.user_id, pn.preferred, pn.date_created, pn.person_name_id, concat(pn.given_name, ' ', pn.family_name) as user_name
+from users u
+inner join person_name pn on pn.person_id = u.person_id and pn.voided = 0
+where u.user_id in (select creator from temp_epilepsy_creator);
+update temp_epilepsy_creator c
+set c.user_entered =
+	(select n.user_name from temp_epilepsy_creator_name n
+	where n.user_id = c.creator
+	order by n.preferred desc, n.date_created desc, n.person_name_id desc limit 1);
 
 update epilepsy_export t
 inner join temp_epilepsy_creator c on c.creator = t.creator
@@ -222,11 +234,12 @@ SET s.general_seizure_type = g.seizure_types;
 
 UPDATE epilepsy_export s
 INNER JOIN (
-  SELECT encounter_id,
-         group_concat(distinct drugName(value_drug) order by drugName(value_drug) separator ' | ') AS drug_names
-  FROM temp_epilepsy_obs
-  WHERE concept_id = @medication
-  GROUP BY encounter_id) g ON g.encounter_id = s.encounter_id
+  SELECT o.encounter_id,
+         group_concat(distinct d.name order by d.name separator ' | ') AS drug_names
+  FROM temp_epilepsy_obs o
+  LEFT OUTER JOIN drug d ON d.drug_id = o.value_drug -- as drugName(), joined (P6)
+  WHERE o.concept_id = @medication
+  GROUP BY o.encounter_id) g ON g.encounter_id = s.encounter_id
 SET s.medications = g.drug_names;
 
 -- patient support type (LIB-470)
