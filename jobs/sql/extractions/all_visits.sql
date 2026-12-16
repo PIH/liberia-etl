@@ -50,6 +50,8 @@ where v.voided = 0
 and patient_id in (select patient_id from patient where voided=0);
 
 create index temp_visits_vi on temp_visits(visit_id);
+create index temp_visits_pi on temp_visits(patient_id);
+create index temp_visits_ci on temp_visits(visit_creator);
 
 -- emr_id
 DROP TEMPORARY TABLE IF EXISTS temp_identifiers;
@@ -62,10 +64,24 @@ emr_id							VARCHAR(25)
 INSERT INTO temp_identifiers(patient_id)
 select distinct patient_id from temp_visits;
 
-update temp_identifiers t 
-set emr_id = patient_identifier(patient_id,@primary_emr_id);
-
 CREATE INDEX temp_identifiers_p ON temp_identifiers (patient_id);
+
+-- each patient's preferred, latest non-voided primary identifier, as patient_identifier() picks it, from an
+-- indexed copy of the identifiers rather than a lookup per patient (P6)
+set @emr_id_type = (select patient_identifier_type_id from patient_identifier_type where uuid = @primary_emr_id);
+DROP TEMPORARY TABLE IF EXISTS temp_visits_identifier;
+CREATE TEMPORARY TABLE temp_visits_identifier (index (patient_id, preferred, date_created, patient_identifier_id))
+select i.patient_id, i.preferred, i.date_created, i.patient_identifier_id, i.identifier
+from patient_identifier i
+inner join temp_identifiers p on p.patient_id = i.patient_id
+where i.identifier_type = @emr_id_type
+and i.voided = 0;
+
+update temp_identifiers t
+set t.emr_id =
+	(select i.identifier from temp_visits_identifier i
+	where i.patient_id = t.patient_id
+	order by i.preferred desc, i.date_created desc, i.patient_identifier_id desc limit 1);
 
 update temp_visits tv 
 inner join temp_identifiers ti on ti.patient_id = tv.patient_id
@@ -78,7 +94,8 @@ set t.visit_type = vt.name;
 
 -- locations
 update temp_visits tv 
-set tv.visit_location = location_name(location_id);
+inner join location l on l.location_id = tv.location_id
+set tv.visit_location = l.name;
 
 -- user entered
 DROP TEMPORARY TABLE IF EXISTS temp_users;
@@ -110,29 +127,26 @@ inner join (select e.visit_id, count(*) as encounter_count
 	group by e.visit_id) c on c.visit_id = tv.visit_id
 set tv.number_of_encounters = c.encounter_count;
 
-update temp_visits tv 
-inner join encounter e on e.visit_id = tv.visit_id and e.voided = 0 and e.encounter_type = @vitalsEncTypeId
-set vitals_encounter = 1;
-
-update temp_visits tv 
-inner join encounter e on e.visit_id = tv.visit_id and e.voided = 0 and e.encounter_type in (@mhInitEncTypeId, @mhFollowEncTypeId, @epilepsyInitEncTypeId, @epilepsyFollowEncTypeId)
-set mh_or_epilepsy_encounter = 1;
-
-update temp_visits tv 
-inner join encounter e on e.visit_id = tv.visit_id and e.voided = 0 and e.encounter_type in (@ncdInitEncTypeId, @ncdFollowEncTypeId)
-set ncd_encounter = 1;
-
-update temp_visits tv 
-inner join encounter e on e.visit_id = tv.visit_id and e.voided = 0 and e.encounter_type in (@ancInitEncTypeId, @ancFollowEncTypeId)
-set anc_encounter = 1;
-
-update temp_visits tv 
-inner join encounter e on e.visit_id = tv.visit_id and e.voided = 0 and e.encounter_type = @consultEncTypeId
-set consult_encounter = 1;
-
-update temp_visits tv 
-inner join encounter e on e.visit_id = tv.visit_id and e.voided = 0 and e.encounter_type = @specimenCollectionEncTypeId
-set lab_collection_encounter = 1;
+-- encounter-type flags: one grouped pass over the visits' encounters, one row per visit (P6, P10); a flag is
+-- 1 if the visit has such an encounter, otherwise left null as before
+update temp_visits tv
+inner join (select e.visit_id,
+		max(e.encounter_type = @vitalsEncTypeId) as vitals,
+		max(e.encounter_type in (@mhInitEncTypeId, @mhFollowEncTypeId, @epilepsyInitEncTypeId, @epilepsyFollowEncTypeId)) as mh_or_epilepsy,
+		max(e.encounter_type in (@ncdInitEncTypeId, @ncdFollowEncTypeId)) as ncd,
+		max(e.encounter_type in (@ancInitEncTypeId, @ancFollowEncTypeId)) as anc,
+		max(e.encounter_type = @consultEncTypeId) as consult,
+		max(e.encounter_type = @specimenCollectionEncTypeId) as lab_collection
+	from encounter e
+	where e.voided = 0
+	and e.visit_id is not null
+	group by e.visit_id) f on f.visit_id = tv.visit_id
+set tv.vitals_encounter = if(f.vitals = 1, 1, null),
+	tv.mh_or_epilepsy_encounter = if(f.mh_or_epilepsy = 1, 1, null),
+	tv.ncd_encounter = if(f.ncd = 1, 1, null),
+	tv.anc_encounter = if(f.anc = 1, 1, null),
+	tv.consult_encounter = if(f.consult = 1, 1, null),
+	tv.lab_collection_encounter = if(f.lab_collection = 1, 1, null);
 
 drop temporary table if exists temp_visits_dates;
 create temporary table temp_visits_dates
