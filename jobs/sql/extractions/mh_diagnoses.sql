@@ -75,7 +75,19 @@ drop temporary table if exists temp_mh_dx_creator;
 create temporary table temp_mh_dx_creator (user_id int, user_entered text, index (user_id));
 insert into temp_mh_dx_creator (user_id)
 select distinct user_created_id from temp_diagnoses;
-update temp_mh_dx_creator c set c.user_entered = person_name_of_user(c.user_id);
+-- each user's preferred, latest non-voided name, as person_name_of_user() picks it: the users' names copied
+-- once, then picked per user from the indexed copy (P6)
+drop temporary table if exists temp_mh_dx_creator_name;
+create temporary table temp_mh_dx_creator_name (index (user_id, preferred, date_created, person_name_id))
+select u.user_id, pn.preferred, pn.date_created, pn.person_name_id, concat(pn.given_name, ' ', pn.family_name) as user_name
+from users u
+inner join person_name pn on pn.person_id = u.person_id and pn.voided = 0
+where u.user_id in (select user_id from temp_mh_dx_creator);
+update temp_mh_dx_creator c
+set c.user_entered =
+	(select n.user_name from temp_mh_dx_creator_name n
+	where n.user_id = c.user_id
+	order by n.preferred desc, n.date_created desc, n.person_name_id desc limit 1);
 
 update temp_diagnoses t
 inner join temp_mh_dx_creator c on c.user_id = t.user_created_id
