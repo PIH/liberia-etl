@@ -197,7 +197,6 @@ create index temp_patients_rli on temp_patients(reg_location_id);
 update temp_patients t
 inner join location l on l.location_id = t.reg_location_id
 set t.reg_location = l.name;
--- update temp_patients t set user_entered = person_name_of_user(creator);
 -- update user entered
 drop temporary table if exists user_names;
 create temporary table user_names
@@ -207,8 +206,19 @@ create temporary table user_names
 insert into user_names(user_id)
 select distinct creator from temp_patients;
 
-update user_names u 
-set u.user_name = person_name_of_user(user_id);
+-- each user's preferred, latest non-voided name, as person_name_of_user() picks it: the users' names copied
+-- once, then picked per user from the indexed copy (P6)
+drop temporary table if exists user_names_candidate;
+create temporary table user_names_candidate (index (user_id, preferred, date_created, person_name_id))
+select u.user_id, pn.preferred, pn.date_created, pn.person_name_id, concat(pn.given_name, ' ', pn.family_name) as user_name
+from users u
+inner join person_name pn on pn.person_id = u.person_id and pn.voided = 0
+where u.user_id in (select user_id from user_names);
+update user_names c
+set c.user_name =
+	(select n.user_name from user_names_candidate n
+	where n.user_id = c.user_id
+	order by n.preferred desc, n.date_created desc, n.person_name_id desc limit 1);
 
 create index user_names_ui on user_names(user_id);
 create index temp_patients_c on temp_patients(creator);
