@@ -123,12 +123,17 @@ SET p.patient_primary_id =
 	WHERE i.patient_id = p.patient_id
 	ORDER BY i.preferred DESC, i.date_created DESC, i.patient_identifier_id DESC LIMIT 1);
 
--- location registered: the location of the patient's first (lowest encounter_id) non-voided registration
--- encounter, as loc_registered()
+-- location registered: the location of the patient's latest (by encounter_datetime, then encounter_id) non-voided
+-- registration encounter, the one all_patients reports
 SELECT encounter_type_id INTO @reg_encounter_type FROM encounter_type WHERE uuid = '873f968a-73a8-4f9c-ac78-9f4778b751b6';
 UPDATE temp_dx_patient t
-INNER JOIN (SELECT e.patient_id, min(e.encounter_id) AS encounter_id
+INNER JOIN (SELECT e.patient_id, max(e.encounter_id) AS encounter_id
 	FROM encounter e
+	INNER JOIN (SELECT e2.patient_id, max(e2.encounter_datetime) AS latest_datetime
+		FROM encounter e2
+		WHERE e2.encounter_type = @reg_encounter_type
+		AND e2.voided = 0
+		GROUP BY e2.patient_id) l ON l.patient_id = e.patient_id AND l.latest_datetime = e.encounter_datetime
 	WHERE e.encounter_type = @reg_encounter_type
 	AND e.voided = 0
 	GROUP BY e.patient_id) r ON r.patient_id = t.patient_id
