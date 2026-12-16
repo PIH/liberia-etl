@@ -128,10 +128,25 @@ CREATE TEMPORARY TABLE temp_encounter_providers (provider_id int(11) primary key
 insert into temp_encounter_providers (provider_id)
 select distinct provider_id from temp_all_encounters where provider_id is not null;
 
+-- each provider's preferred, latest non-voided name, as provider_name_from_provider_id() picks it: the providers'
+-- names copied once, then picked per provider from the indexed copy (P6)
+drop temporary table if exists temp_encounter_provider_names;
+create temporary table temp_encounter_provider_names (index (provider_id, preferred, date_created, person_name_id))
+select p.provider_id, pn.preferred, pn.date_created, pn.person_name_id, concat(pn.given_name, ' ', pn.family_name) as provider_name
+from provider p
+inner join person_name pn on pn.person_id = p.person_id and pn.voided = 0
+where p.provider_id in (select provider_id from temp_encounter_providers);
+update temp_encounter_providers tp
+set tp.provider =
+	(select n.provider_name from temp_encounter_provider_names n
+	where n.provider_id = tp.provider_id
+	order by n.preferred desc, n.date_created desc, n.person_name_id desc limit 1);
+
+-- provider_role_name() stays: it reads provider_role or providermanagement_provider_role, whichever exists,
+-- which a join can't choose; it runs once per provider
 UPDATE temp_encounter_providers tp
 inner join provider p on p.provider_id = tp.provider_id
-set tp.provider = provider_name_from_provider_id(tp.provider_id),
-	tp.provider_role_id = p.provider_role_id,
+set tp.provider_role_id = p.provider_role_id,
 	tp.provider_role = provider_role_name(p.provider_role_id);
 
 UPDATE temp_all_encounters ae
@@ -144,7 +159,10 @@ DROP TEMPORARY TABLE IF EXISTS temp_encounter_creators;
 CREATE TEMPORARY TABLE temp_encounter_creators (creator int(11), user_entered varchar(50), index (creator));
 insert into temp_encounter_creators (creator)
 select distinct creator from temp_all_encounters;
-update temp_encounter_creators c set c.user_entered = username(c.creator);
+-- as username(), joined (P6)
+update temp_encounter_creators c
+inner join users u on u.user_id = c.creator
+set c.user_entered = ifnull(u.username, u.system_id);
 
 UPDATE temp_all_encounters ae
 inner join temp_encounter_creators c on c.creator = ae.creator
@@ -236,7 +254,9 @@ drop temporary table if exists temp_other_modifier_names;
 create temporary table temp_other_modifier_names (creator int(11), user_name varchar(50), index (creator));
 insert into temp_other_modifier_names (creator)
 select distinct creator from temp_other_modifier_obs;
-update temp_other_modifier_names n set n.user_name = username(n.creator);
+update temp_other_modifier_names n
+inner join users u on u.user_id = n.creator
+set n.user_name = ifnull(u.username, u.system_id);
 
 drop temporary table if exists temp_other_modifiers;
 create temporary table temp_other_modifiers
