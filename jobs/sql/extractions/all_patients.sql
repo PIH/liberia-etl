@@ -117,13 +117,48 @@ set full_address =
     NULLIF(TRIM(country), ''));
 
 -- identifiers
-update temp_patients set emr_id = patient_identifier(patient_id, metadata_uuid('org.openmrs.module.emrapi', 'emr.primaryIdentifierType'));
+-- emr_id: each patient's preferred, latest non-voided primary identifier, as patient_identifier() picks it.
+-- The identifiers are copied once, then picked per patient from the indexed copy (P6, P7)
+set @primary_emr_id = metadata_uuid('org.openmrs.module.emrapi', 'emr.primaryIdentifierType');
+set @emr_id_type = (select patient_identifier_type_id from patient_identifier_type where uuid = @primary_emr_id);
+drop temporary table if exists temp_patient_identifier;
+create temporary table temp_patient_identifier (index (patient_id, preferred, date_created, patient_identifier_id))
+select i.patient_id, i.preferred, i.date_created, i.patient_identifier_id, i.identifier
+from patient_identifier i
+inner join temp_patients t on t.patient_id = i.patient_id
+where i.identifier_type = @emr_id_type
+and i.voided = 0;
+
+update temp_patients t
+set t.emr_id =
+	(select i.identifier from temp_patient_identifier i
+	where i.patient_id = t.patient_id
+	order by i.preferred desc, i.date_created desc, i.patient_identifier_id desc limit 1);
 
 select person_attribute_type_id into @telephone from person_attribute_type where name = 'Telephone Number' ;
 select person_attribute_type_id into @motherName from person_attribute_type where name = 'First Name of Mother' ;
--- person attributes
-update temp_patients t set telephone_number = person_attribute_value(patient_id,'Telephone Number');
-update temp_patients t set mothers_first_name = person_attribute_value(patient_id,'First Name of Mother');
+-- person attributes: each patient's latest (date_created, then id) non-voided value of the type, as
+-- person_attribute_value() picks it, from an indexed copy of the attributes (P6)
+drop temporary table if exists temp_patient_attribute;
+create temporary table temp_patient_attribute (index (person_id, person_attribute_type_id, date_created, person_attribute_id))
+select a.person_id, a.person_attribute_type_id, a.date_created, a.person_attribute_id, a.value
+from person_attribute a
+where a.voided = 0
+and a.person_attribute_type_id in (@telephone, @motherName);
+
+update temp_patients t
+set t.telephone_number =
+	(select a.value from temp_patient_attribute a
+	where a.person_id = t.patient_id
+	and a.person_attribute_type_id = @telephone
+	order by a.date_created desc, a.person_attribute_id desc limit 1);
+
+update temp_patients t
+set t.mothers_first_name =
+	(select a.value from temp_patient_attribute a
+	where a.person_id = t.patient_id
+	and a.person_attribute_type_id = @motherName
+	order by a.date_created desc, a.person_attribute_id desc limit 1);
 update temp_patients t
 inner join (select person_id, max(COALESCE(date_changed,date_created)) as last_modified
 	from person_attribute a
@@ -159,7 +194,9 @@ set t.reg_location_id = e.location_id,
 	t.creator = e.creator,
     t.last_modified_registration_datetime = e.date_changed;
 
-update temp_patients t set reg_location = location_name(reg_location_id);
+update temp_patients t
+inner join location l on l.location_id = t.reg_location_id
+set t.reg_location = l.name;
 -- update temp_patients t set user_entered = person_name_of_user(creator);
 -- update user entered
 drop temporary table if exists user_names;
@@ -239,9 +276,10 @@ update temp_patients t set last_modified_datetime =
             ifnull(last_modified_registration_datetime,last_modified_patient),			
 			last_modified_patient);
 
--- patient url
+-- patient url: looked up once, not for each patient (P7)
+set @host_url = SUBSTRING_INDEX(global_property_value('host.url',null), "/", 3);
 update temp_patients t 
-set patient_url = SUBSTRING_INDEX(global_property_value('host.url',null), "/", 3);
+set patient_url = @host_url;
 
 -- final select
 SELECT 
