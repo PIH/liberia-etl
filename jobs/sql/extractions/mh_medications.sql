@@ -60,7 +60,8 @@ e.encounter_datetime,
 e.encounter_type
 from temp_obs o
 inner join temp_encounter e on e.encounter_id  = o.encounter_id
-where concept_id = concept_from_mapping('PIH','10742');
+where concept_id = concept_from_mapping('PIH','10742')
+order by o.obs_id;
 
 set @identifier_type ='0bc545e0-f401-11e4-b939-0800200c9a66';
 
