@@ -2,6 +2,7 @@
 -- set @startDate = '2021-01-01';
 -- set @endDate = '2021-01-31';
 SET @partition = '${partitionNum}';
+SET @locale = GLOBAL_PROPERTY_VALUE('default_locale', 'en');
 
 -- Create temporary table for all diagnoses
 DROP TEMPORARY TABLE IF EXISTS all_diagnosis;
@@ -165,7 +166,7 @@ SET t.entered_by = person_name(u.person_id),
     t.date_created = e.date_created;
 
 UPDATE all_diagnosis d 
-inner join temp_dx_encounter t on t.encounter_id = d.encounter_id
+inner join temp_dx_encounter t on t.encounter_id = d.encounter_id and t.patient_id = d.patient_id
 set d.encounter_location = t.encounter_location,
 	d.age_at_encounter = t.age_at_encounter,
 	d.entered_by = t.entered_by,
@@ -203,12 +204,21 @@ CREATE INDEX temp_obs_ci1 ON temp_obs(obs_group_id, concept_id);
 set @dx_order = concept_from_mapping('PIH', '7537');
 set @certainty = concept_from_mapping('PIH', '1379');
 
+-- each question's latest answer in the group (highest obs_id), not the alphabetically last name
+DROP TEMPORARY TABLE IF EXISTS temp_obs_latest;
+CREATE TEMPORARY TABLE temp_obs_latest (obs_id int primary key)
+select max(obs_id) as obs_id
+from temp_obs
+where concept_id in (@dx_order, @certainty)
+group by obs_group_id, concept_id;
+
 DROP TABLE IF EXISTS temp_obs_collated;
 CREATE TEMPORARY TABLE temp_obs_collated AS
 select obs_group_id,
 max(case when concept_id = @dx_order then concept_name(value_coded,@locale) end) "dx_order",
 max(case when concept_id = @certainty then concept_name(value_coded,@locale) end) "certainty"
 from temp_obs o 
+inner join temp_obs_latest l on l.obs_id = o.obs_id
 group by obs_group_id;
 
 create index temp_obs_collated_ogi on temp_obs_collated(obs_group_id);
