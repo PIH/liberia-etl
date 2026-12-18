@@ -40,12 +40,14 @@ FROM encounter
 WHERE encounter_type in (@epilepsyIntake, @epilepsyFollowup)
 AND voided = 0;
 
--- onset date
+-- onset date: top-level obs only, so the complication dates saved to the same concept
+-- inside the complication obs groups are ignored (LIB-473)
 UPDATE epilepsy_export s INNER JOIN obs o
 ON o.obs_id =
    (SELECT o2.obs_id FROM obs o2
     WHERE o2.encounter_id = s.encounter_id
     AND o2.concept_id = concept_from_mapping('PIH','7538')
+    AND o2.obs_group_id IS NULL
     AND o2.voided = 0
     ORDER BY o2.obs_datetime DESC, o2.obs_id DESC LIMIT 1)
 SET onset_date= CAST(value_datetime AS date);
