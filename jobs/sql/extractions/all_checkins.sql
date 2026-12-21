@@ -35,43 +35,57 @@ date_created,
 encounter_creator(encounter_id),
 provider(encounter_id)
 FROM encounter 
-WHERE encounter_type=@enctype;
+WHERE encounter_type=@enctype
+AND voided = 0;
+
+create index checkin_details_ei on checkin_details(encounter_id);
+
+set @reason_of_visit = concept_from_mapping('PIH','6189');
+set @referred_or_escorted = concept_from_mapping('PIH','6547');
+set @referred_by = concept_from_mapping('PIH','14494');
+set @escorting_person_name = concept_from_mapping('PIH','11631');
+set @escorting_person_phone = concept_from_mapping('PIH','2614');
+
+-- each question's latest obs in the encounter (highest obs_id), so each UPDATE below matches one row (P10)
+DROP TEMPORARY TABLE IF EXISTS temp_checkin_obs;
+CREATE TEMPORARY TABLE temp_checkin_obs (encounter_id int, concept_id int, obs_id int, index (encounter_id, concept_id))
+SELECT o.encounter_id, o.concept_id, max(o.obs_id) AS obs_id
+FROM obs o
+INNER JOIN checkin_details s ON s.encounter_id = o.encounter_id
+WHERE o.concept_id in (@reason_of_visit, @referred_or_escorted, @referred_by, @escorting_person_name, @escorting_person_phone)
+AND o.voided = 0
+GROUP BY o.encounter_id, o.concept_id;
 
 -- reason_of_visit
-UPDATE checkin_details s INNER JOIN obs o 
-ON o.encounter_id =s.encounter_id
-AND o.concept_id = concept_from_mapping('PIH','6189')
-AND o.voided =0
+UPDATE checkin_details s
+INNER JOIN temp_checkin_obs l ON l.encounter_id = s.encounter_id AND l.concept_id = @reason_of_visit
+INNER JOIN obs o ON o.obs_id = l.obs_id
 SET reason_of_visit= value_coded_name(o.obs_id,'en');
 
 
 -- referred_or_escorted
-UPDATE checkin_details s INNER JOIN obs o 
-ON o.encounter_id =s.encounter_id
-AND o.concept_id = concept_from_mapping('PIH','6547')
-AND o.voided =0
+UPDATE checkin_details s
+INNER JOIN temp_checkin_obs l ON l.encounter_id = s.encounter_id AND l.concept_id = @referred_or_escorted
+INNER JOIN obs o ON o.obs_id = l.obs_id
 SET referred_or_escorted= value_coded_name(o.obs_id,'en');
 
 -- referred_by
-UPDATE checkin_details s INNER JOIN obs o 
-ON o.encounter_id =s.encounter_id
-AND o.concept_id = concept_from_mapping('PIH','14494')
-AND o.voided =0
+UPDATE checkin_details s
+INNER JOIN temp_checkin_obs l ON l.encounter_id = s.encounter_id AND l.concept_id = @referred_by
+INNER JOIN obs o ON o.obs_id = l.obs_id
 SET referred_by= value_coded_name(o.obs_id,'en');
 
 -- escorting_person_name
-UPDATE checkin_details s INNER JOIN obs o 
-ON o.encounter_id =s.encounter_id
-AND o.concept_id = concept_from_mapping('PIH','11631')
-AND o.voided =0
-SET escorting_person_name= value_text;
+UPDATE checkin_details s
+INNER JOIN temp_checkin_obs l ON l.encounter_id = s.encounter_id AND l.concept_id = @escorting_person_name
+INNER JOIN obs o ON o.obs_id = l.obs_id
+SET escorting_person_name= o.value_text;
 
 -- escorting_person_phone
-UPDATE checkin_details s INNER JOIN obs o 
-ON o.encounter_id =s.encounter_id
-AND o.concept_id = concept_from_mapping('PIH','2614')
-AND o.voided =0
-SET escorting_person_phone= value_text;
+UPDATE checkin_details s
+INNER JOIN temp_checkin_obs l ON l.encounter_id = s.encounter_id AND l.concept_id = @escorting_person_phone
+INNER JOIN obs o ON o.obs_id = l.obs_id
+SET escorting_person_phone= o.value_text;
 
 SELECT 
 	emr_id,

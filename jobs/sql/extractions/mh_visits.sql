@@ -58,8 +58,10 @@ patient_identifier(patient_id, @identifier_type),
 encounter_type_name_from_id(e.encounter_type),
 e.encounter_id,
 e.encounter_datetime
-from temp_encounter e;
+from temp_encounter e
+order by e.encounter_id;
 
+create index temp_mh_visits_ei on temp_mh_visits(encounter_id);
 create index temp_encounter_ci1 on temp_encounter(encounter_id);
 
 DROP TABLE IF EXISTS temp_obs;
@@ -72,21 +74,32 @@ WHERE o.voided =0;
 create index temp_obs_ci on temp_obs(concept_id);
 create index temp_obs_ci_ei on temp_obs(encounter_id,concept_id);
 
+-- each question's latest obs in the encounter (highest obs_id), so the UPDATE joins below match one row (P10)
+DROP TEMPORARY TABLE IF EXISTS temp_obs_latest;
+create temporary table temp_obs_latest (obs_id int primary key)
+select max(obs_id) as obs_id from temp_obs group by encounter_id, concept_id;
+
 update temp_mh_visits tmhv set emr_id = patient_identifier(patient_id, @identifier_type);
 
+set @illicit_drugs_use = CONCEPT_FROM_MAPPING('PIH', '2546');
 UPDATE temp_mh_visits tmhv
 INNER JOIN temp_obs o ON tmhv.encounter_id = o.encounter_id
-AND o.concept_id = CONCEPT_FROM_MAPPING('PIH', '2546')
+INNER JOIN temp_obs_latest l ON l.obs_id = o.obs_id
+AND o.concept_id = @illicit_drugs_use
 SET tmhv.illicit_drugs_use = CONCEPT_NAME(value_coded, 'en');
 
+set @alcohol_use = CONCEPT_FROM_MAPPING('PIH', '1552');
 UPDATE temp_mh_visits tmhv
 INNER JOIN temp_obs o ON tmhv.encounter_id = o.encounter_id
-AND o.concept_id = CONCEPT_FROM_MAPPING('PIH', '1552')
+INNER JOIN temp_obs_latest l ON l.obs_id = o.obs_id
+AND o.concept_id = @alcohol_use
 SET tmhv.alcohol_use = CONCEPT_NAME(value_coded, 'en');
 
+set @tobacco = CONCEPT_FROM_MAPPING('PIH', '2545');
 UPDATE temp_mh_visits tmhv
 INNER JOIN temp_obs o ON tmhv.encounter_id = o.encounter_id
-AND o.concept_id = CONCEPT_FROM_MAPPING('PIH', '2545')
+INNER JOIN temp_obs_latest l ON l.obs_id = o.obs_id
+AND o.concept_id = @tobacco
 SET tmhv.tobacco = CONCEPT_NAME(value_coded, 'en');
 
 UPDATE temp_mh_visits tmhv
@@ -104,52 +117,70 @@ SET tmhv.cage_score = obs_value_numeric_from_temp(encounter_id,'PIH', '14641');
 UPDATE temp_mh_visits tmhv
 SET tmhv.cgi = obs_value_numeric_from_temp(encounter_id,'PIH', '14670');
 
+set @suicidal_ideation = CONCEPT_FROM_MAPPING('PIH', '10633');
 UPDATE temp_mh_visits tmhv
 INNER JOIN temp_obs o ON tmhv.encounter_id = o.encounter_id
-AND o.concept_id = CONCEPT_FROM_MAPPING('PIH', '10633')
+INNER JOIN temp_obs_latest l ON l.obs_id = o.obs_id
+AND o.concept_id = @suicidal_ideation
 SET tmhv.suicidal_ideation = CONCEPT_NAME(o.value_coded, 'en');
 
+set @homicidal_ideation = CONCEPT_FROM_MAPPING('PIH', '14108');
 UPDATE temp_mh_visits tmhv
 INNER JOIN temp_obs o ON tmhv.encounter_id = o.encounter_id
-AND o.concept_id = CONCEPT_FROM_MAPPING('PIH', '14108')
+INNER JOIN temp_obs_latest l ON l.obs_id = o.obs_id
+AND o.concept_id = @homicidal_ideation
 SET tmhv.homicidal_ideation = CONCEPT_NAME(o.value_coded, 'en');
 
 update temp_mh_visits set provider = provider(encounter_id);
 update temp_mh_visits set user_entered = encounter_creator(encounter_id);
 
+set @cf_concentration = CONCEPT_FROM_MAPPING('PIH', '14271');
 UPDATE temp_mh_visits tmhv
 INNER JOIN temp_obs o ON tmhv.encounter_id = o.encounter_id
-AND o.concept_id = CONCEPT_FROM_MAPPING('PIH', '14271')
+INNER JOIN temp_obs_latest l ON l.obs_id = o.obs_id
+AND o.concept_id = @cf_concentration
 SET tmhv.cf_concentration = CONCEPT_NAME(o.value_coded, 'en');
 
+set @whodas_score = CONCEPT_FROM_MAPPING('PIH', '10589');
 UPDATE temp_mh_visits tmhv
 INNER JOIN temp_obs o ON tmhv.encounter_id = o.encounter_id
-AND o.concept_id = CONCEPT_FROM_MAPPING('PIH', '10589')
+INNER JOIN temp_obs_latest l ON l.obs_id = o.obs_id
+AND o.concept_id = @whodas_score
 SET tmhv.whodas_score = o.value_numeric;
 
+set @cf_memory = CONCEPT_FROM_MAPPING('PIH', '14272');
 UPDATE temp_mh_visits tmhv
 INNER JOIN temp_obs o ON tmhv.encounter_id = o.encounter_id
-AND o.concept_id = CONCEPT_FROM_MAPPING('PIH', '14272')
+INNER JOIN temp_obs_latest l ON l.obs_id = o.obs_id
+AND o.concept_id = @cf_memory
 SET tmhv.cf_memory = CONCEPT_NAME(o.value_coded, 'en');
 
+set @cf_judgement = CONCEPT_FROM_MAPPING('PIH', '14110');
 UPDATE temp_mh_visits tmhv
 INNER JOIN temp_obs o ON tmhv.encounter_id = o.encounter_id
-AND o.concept_id = CONCEPT_FROM_MAPPING('PIH', '14110')
+INNER JOIN temp_obs_latest l ON l.obs_id = o.obs_id
+AND o.concept_id = @cf_judgement
 SET tmhv.cf_judgement = CONCEPT_NAME(o.value_coded, 'en');
 
+set @cf_insight = CONCEPT_FROM_MAPPING('PIH', '14109');
 UPDATE temp_mh_visits tmhv
 INNER JOIN temp_obs o ON tmhv.encounter_id = o.encounter_id
-AND o.concept_id = CONCEPT_FROM_MAPPING('PIH', '14109')
+INNER JOIN temp_obs_latest l ON l.obs_id = o.obs_id
+AND o.concept_id = @cf_insight
 SET tmhv.cf_insight = CONCEPT_NAME(o.value_coded, 'en');
 
+set @suicidality_screening = CONCEPT_FROM_MAPPING('PIH', '10648');
 UPDATE temp_mh_visits tmhv
 INNER JOIN temp_obs o ON tmhv.encounter_id = o.encounter_id
-AND o.concept_id = CONCEPT_FROM_MAPPING('PIH', '10648')
+INNER JOIN temp_obs_latest l ON l.obs_id = o.obs_id
+AND o.concept_id = @suicidality_screening
 SET tmhv.suicidality_screening = value_coded_as_boolean(o.obs_id);
 
+set @result_of_suicide_risk_evaluation = CONCEPT_FROM_MAPPING('PIH', '12376');
 UPDATE temp_mh_visits tmhv
 INNER JOIN temp_obs o ON tmhv.encounter_id = o.encounter_id
-AND o.concept_id = CONCEPT_FROM_MAPPING('PIH', '12376')
+INNER JOIN temp_obs_latest l ON l.obs_id = o.obs_id
+AND o.concept_id = @result_of_suicide_risk_evaluation
 SET tmhv.result_of_suicide_risk_evaluation = CONCEPT_NAME(o.value_coded, 'en');
 
 UPDATE temp_mh_visits tmhv

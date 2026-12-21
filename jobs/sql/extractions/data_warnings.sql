@@ -26,6 +26,7 @@ where uuid in (
 	);
 
 drop temporary table if exists temp_warnings;
+-- data_warning_id is output: every insert below orders its rows (P1)
 create temporary table temp_warnings
 (
 data_warning_id int(11) NOT NULL AUTO_INCREMENT,
@@ -60,7 +61,13 @@ other_details    text);
 insert into temp_reg (patient_id,datetime_entered, creator, warning_type, other_details)
 select patient_id,date_created, creator, 'blank emr_id', concat('site: ', @sitename)
 from patient p
-where p.voided = 0 and patient_identifier(patient_id, metadata_uuid('org.openmrs.module.emrapi', 'emr.primaryIdentifierType')) is null;
+where p.voided = 0
+and not exists -- as patient_identifier(), without a call per patient
+	(select 1 from patient_identifier i
+	inner join patient_identifier_type it on it.patient_identifier_type_id = i.identifier_type
+	where i.patient_id = p.patient_id
+	and i.voided = 0
+	and it.uuid = metadata_uuid('org.openmrs.module.emrapi', 'emr.primaryIdentifierType'));
 
 insert into temp_reg (patient_id, datetime_entered, creator, warning_type)
 select patient_id, p.date_created, p.creator, 'blank birthdate'
@@ -95,12 +102,25 @@ and not exists
 	and pa.voided = 0)
 and unknown_patient(p.patient_id) is null;
 
-insert into temp_reg (patient_id, datetime_entered, creator, warning_type)
-select patient_id, p.date_created, p.creator, 'missing country or county'
+-- each patient's preferred, latest non-voided address (as person_address_country() picks it), found once (P4)
+drop temporary table if exists temp_preferred_address;
+create temporary table temp_preferred_address (patient_id int(11), person_address_id int(11), index (patient_id));
+insert into temp_preferred_address (patient_id, person_address_id)
+select p.patient_id,
+	(select a.person_address_id from person_address a
+	where a.voided = 0 and a.person_id = p.patient_id
+	order by a.preferred desc, a.date_created desc, a.person_address_id desc limit 1)
 from patient p
+where p.voided = 0;
+
+insert into temp_reg (patient_id, datetime_entered, creator, warning_type)
+select p.patient_id, p.date_created, p.creator, 'missing country or county'
+from patient p
+inner join temp_preferred_address pa on pa.patient_id = p.patient_id
+left outer join person_address a on a.person_address_id = pa.person_address_id
 where p.voided = 0
-and (person_address_country(p.patient_id ) is null
-	or (person_address_state_province(p.patient_id) is null and  person_address_country(p.patient_id ) = 'Liberia'));
+and (a.country is null
+	or (a.state_province is null and a.country = 'Liberia'));
 
 drop temporary table if exists temp_ids;
 CREATE TEMPORARY TABLE temp_ids AS
@@ -166,7 +186,8 @@ set t.encounter_datetime = e.encounter_datetime;
 
 insert into temp_warnings (patient_id,datetime_entered, encounter_id, encounter_datetime, creator, warning_type, event_type, other_details)
 select patient_id,datetime_entered, encounter_id, encounter_datetime, creator, warning_type, 'patient registration', other_details
-from temp_reg;
+from temp_reg
+order by patient_id, warning_type, other_details;
 
 -- --------------------------------------------------------- visits no encounters
 insert into temp_warnings (warning_type, event_type, patient_id, visit_id, creator, datetime_entered, visit_date_started, visit_date_stopped)
@@ -175,7 +196,8 @@ where v.voided = 0
 and not exists
 	(select 1 from encounter e
 	where e.visit_id = v.visit_id
-	and e.voided = 0);
+	and e.voided = 0)
+order by v.visit_id;
 
 -- --------------------------------------------------------- encounters with no obs (and no orders)
 insert into temp_warnings (warning_type, event_type, encounter_id, encounter_datetime, datetime_entered, patient_id, visit_id, creator, visit_date_started, visit_date_stopped)
@@ -194,13 +216,15 @@ and not exists
 and not exists
 	(select 1 from orders od
 	where e.encounter_id = od.encounter_id
-	and od.voided = 0);
+	and od.voided = 0)
+order by e.encounter_id;
 
 -- --------------------------------------------------------- visits > 10 days
 insert into temp_warnings (warning_type, event_type, patient_id, visit_id, creator, datetime_entered, visit_date_started, visit_date_stopped)
 select 'visit > 10 days', 'patient_visit', patient_id, visit_id, creator, date_created, date_started, date_stopped  from visit v
 where v.voided = 0
-and datediff(coalesce(date_stopped, now()), date_started) > 10;
+and datediff(coalesce(date_stopped, now()), date_started) > 10
+order by v.visit_id;
 
 -- --------------------------------------------------------- age at encounter > 105
 drop temporary table if exists temp_latest_encounter;
@@ -220,7 +244,8 @@ from person p
 inner join temp_latest_encounter le on le.patient_id = p.person_id
 inner join encounter e on e.patient_id = le.patient_id and e.encounter_datetime = le.latest_datetime and e.voided = 0
 where timestampdiff(YEAR, p.birthdate, le.latest_datetime) > 105
-group by p.person_id, p.date_created, p.creator, le.latest_datetime, p.birthdate;
+group by p.person_id, p.date_created, p.creator, le.latest_datetime, p.birthdate
+order by p.person_id;
 
 -- --------------------------------------------------------- invalid encounters for male (LIB-435)
 insert into temp_warnings (event_type, warning_type, patient_id, datetime_entered, creator, encounter_id, encounter_datetime)
@@ -231,7 +256,8 @@ inner join encounter e on p.person_id = e.patient_id
 	and e.voided = 0
 inner join encounter_type et on et.encounter_type_id = e.encounter_type
 where p.voided = 0
-and p.gender = 'M';
+and p.gender = 'M'
+order by e.encounter_id;
 
 -- --------------------------------------------------------- overlapping program enrollments (LIB-435)
 insert into temp_warnings (warning_type, event_type, event_datetime, patient_id, patient_program_id, datetime_entered, creator, other_details)
@@ -247,7 +273,8 @@ inner join patient_program pp2 on pp2.voided = 0
 	and pp2.patient_program_id <> pp.patient_program_id
 	and pp.date_enrolled < pp2.date_enrolled
 	and ifnull(pp.date_completed, '9999-12-31') > pp2.date_enrolled
-where pp.voided = 0;
+where pp.voided = 0
+order by pp.patient_program_id, pp2.patient_program_id;
 
 -- --------------------------------------------------------- MH enrollment with blank mh_mrn (LIB-436)
 -- any non-voided Mental Health program enrollment where the patient has no MH patient number
@@ -261,7 +288,8 @@ select 'blank mh_mrn', 'program enrollment', pp.date_enrolled, pp.patient_id, pp
 from patient_program pp
 where pp.program_id = @mh_program_id
 and pp.voided = 0
-and patient_identifier(pp.patient_id, @mh_identifier) is null;
+and patient_identifier(pp.patient_id, @mh_identifier) is null
+order by pp.patient_program_id;
 
 -- --------------------------------------------------------- exclude voided patients (LIB-427)
 -- all_patients only includes non-voided patients (patient.voided = 0), so remove any

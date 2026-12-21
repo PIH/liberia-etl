@@ -68,28 +68,44 @@ set t.gender = p.gender,
 update temp_patients t 
 set t.cause_of_death = concept_name(cause_of_death_concept_id, @locale);
 
--- name info
-update temp_patients t
-inner join person_name n on n.person_name_id =
+-- name and address: each patient's preferred, latest non-voided name and address, picked once (P4)
+drop temporary table if exists temp_patient_name_address;
+create temporary table temp_patient_name_address
+(patient_id        int,
+ person_name_id    int,
+ person_address_id int,
+ index (patient_id));
+
+insert into temp_patient_name_address (patient_id, person_name_id, person_address_id)
+select t.patient_id,
 	(select n2.person_name_id from person_name n2
 	where n2.person_id = t.patient_id
-	order by preferred desc, date_created desc, n2.person_name_id desc limit 1)
+	and n2.voided = 0
+	order by preferred desc, date_created desc, n2.person_name_id desc limit 1),
+	(select a2.person_address_id from person_address a2
+	where a2.person_id = t.patient_id
+	and a2.voided = 0
+	order by preferred desc, date_created desc, a2.person_address_id desc limit 1)
+from temp_patients t;
+
+-- name info
+update temp_patients t
+inner join temp_patient_name_address na on na.patient_id = t.patient_id
+inner join person_name n on n.person_name_id = na.person_name_id
 set t.name = n.given_name,
 	t.family_name = n.family_name,
-	t.last_modified_name_datetime = COALESCE(date_changed,date_created);
+	t.last_modified_name_datetime = COALESCE(n.date_changed,n.date_created);
 
 -- address info
 update temp_patients t
-inner join person_address a on a.person_address_id =
-	(select a2.person_address_id from person_address a2
-	where a2.person_id = t.patient_id
-	order by preferred desc, date_created desc, a2.person_address_id desc limit 1)
+inner join temp_patient_name_address na on na.patient_id = t.patient_id
+inner join person_address a on a.person_address_id = na.person_address_id
 set t.country = a.country,
 	t.county = a.state_province,
 	t.settlement = a.city_village,
 	t.district = a.county_district ,
 	t.street_address = a.address1,
-	t.last_modified_address_datetime = COALESCE(date_changed,date_created);
+	t.last_modified_address_datetime = COALESCE(a.date_changed,a.date_created);
 
 update temp_patients t
 set full_address = 
@@ -108,14 +124,30 @@ select person_attribute_type_id into @motherName from person_attribute_type wher
 -- person attributes
 update temp_patients t set telephone_number = person_attribute_value(patient_id,'Telephone Number');
 update temp_patients t set mothers_first_name = person_attribute_value(patient_id,'First Name of Mother');
-update temp_patients t set last_modified_attributes_datetime =
-	(select max(COALESCE(date_changed,date_created)) from person_attribute a 
-	where a.person_id = t.patient_id
-	and a.voided = 0
-	and a.person_attribute_type_id in (@telephone, @motherName));
+update temp_patients t
+inner join (select person_id, max(COALESCE(date_changed,date_created)) as last_modified
+	from person_attribute a
+	where a.voided = 0
+	and a.person_attribute_type_id in (@telephone, @motherName)
+	group by person_id) a on a.person_id = t.patient_id
+set t.last_modified_attributes_datetime = a.last_modified;
 
 -- registration encounter
-update temp_patients t set registration_encounter_id = latestEnc(patient_id,'Patient Registration',null);
+-- the latest (by encounter_datetime, then encounter_id) non-voided 'Patient Registration' encounter, as latestEnc(), grouped once (P6)
+update temp_patients t
+inner join
+	(select e.patient_id, max(e.encounter_id) as encounter_id
+	from encounter e
+	inner join encounter_type et on et.encounter_type_id = e.encounter_type and et.name = 'Patient Registration'
+	inner join
+		(select e2.patient_id, max(e2.encounter_datetime) as latest_datetime
+		from encounter e2
+		inner join encounter_type et2 on et2.encounter_type_id = e2.encounter_type and et2.name = 'Patient Registration'
+		where e2.voided = 0
+		group by e2.patient_id) l on l.patient_id = e.patient_id and l.latest_datetime = e.encounter_datetime
+	where e.voided = 0
+	group by e.patient_id) r on r.patient_id = t.patient_id
+set t.registration_encounter_id = r.encounter_id;
 create index temp_patients_pri on temp_patients(registration_encounter_id); 
 
 -- registration encounter fields
@@ -164,14 +196,23 @@ create index temp_obs_c1 on temp_obs(encounter_id, concept_id);
 set @civilStatus = concept_from_mapping('PIH','1054');
 set @occupation = concept_from_mapping('PIH','1304');
 
+-- each question's latest answer in the encounter (highest obs_id), not the alphabetically last name
+DROP TEMPORARY TABLE IF EXISTS temp_obs_latest;
+CREATE TEMPORARY TABLE temp_obs_latest (obs_id int primary key)
+select max(obs_id) as obs_id
+from temp_obs
+where concept_id in (@civilStatus, @occupation)
+group by encounter_id, concept_id;
+
 DROP TABLE IF EXISTS temp_obs_collated;
 CREATE TEMPORARY TABLE temp_obs_collated AS
 select encounter_id,
-max(case when concept_id = @civilStatus then concept_name(value_coded,@locale) end) "civil_status",
-max(case when concept_id = @occupation then concept_name(value_coded,@locale) end) "occupation",
+max(case when concept_id = @civilStatus and l.obs_id is not null then concept_name(value_coded,@locale) end) "civil_status",
+max(case when concept_id = @occupation and l.obs_id is not null then concept_name(value_coded,@locale) end) "occupation",
 max(o.date_created) "last_modified_obs_datetime"
 from temp_obs o 
 inner join temp_patients t on t.registration_encounter_id = o.encounter_id
+left outer join temp_obs_latest l on l.obs_id = o.obs_id
 where o.voided = 0 
 group by encounter_id;
 
@@ -188,8 +229,14 @@ set @contact_name = concept_from_mapping('PIH','1327');
 set @contact_number = concept_from_mapping('PIH','6194');
 
 -- first/latest encounter
-update temp_patients t set first_encounter_date = (select min(encounter_datetime) from encounter e where e.patient_id = t.patient_id);
-update temp_patients t set last_encounter_date = (select max(encounter_datetime) from encounter e where e.patient_id = t.patient_id);
+-- non-voided encounters only, grouped once (P6)
+update temp_patients t
+inner join (select patient_id, min(encounter_datetime) as first_datetime, max(encounter_datetime) as last_datetime
+	from encounter
+	where voided = 0
+	group by patient_id) e on e.patient_id = t.patient_id
+set t.first_encounter_date = e.first_datetime,
+	t.last_encounter_date = e.last_datetime;
 
 -- set last modified datetime to most recent of all the changes
 update temp_patients t set last_modified_datetime =

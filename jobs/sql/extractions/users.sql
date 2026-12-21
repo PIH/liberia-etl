@@ -25,7 +25,8 @@ SELECT      u.user_id,
             if(u.retired, false, true),
             u.date_created,
             username(u.creator),
-            (select provider_role_name(p.provider_role_id) from provider p where p.person_id = u.person_id),
+            (select provider_role_name(p.provider_role_id) from provider p where p.person_id = u.person_id
+             order by p.retired asc, p.provider_id desc limit 1), -- several provider records: the newest non-retired one
             u.email
 FROM        users u
 ;
