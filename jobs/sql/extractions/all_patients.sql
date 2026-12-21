@@ -43,8 +43,9 @@ last_modified_address_datetime      datetime,
 last_modified_attributes_datetime   datetime,      
 last_modified_obs_datetime          datetime,     
 last_modified_registration_datetime datetime,     
-patient_uuid                        varchar(38),  
-patient_url                         text          
+patient_uuid                        varchar(38),
+patient_url                         text,
+registration_url                    text
 );
 
 -- load all patients
@@ -248,9 +249,11 @@ update temp_patients t set last_modified_datetime =
             ifnull(last_modified_registration_datetime,last_modified_patient),			
 			last_modified_patient);
 
--- patient url
-update temp_patients t 
-set patient_url = SUBSTRING_INDEX(global_property_value('host.url',null), "/", 3);
+-- patient and registration urls: the server's address here, completed in derivations/update_patient_url.sql
+set @host_url = SUBSTRING_INDEX(global_property_value('host.url',null), "/", 3);
+update temp_patients t
+set patient_url = @host_url,
+    registration_url = @host_url;
 
 -- final select
 SELECT 
@@ -282,5 +285,6 @@ death_date,
 cause_of_death,
 last_modified_datetime,
 patient_uuid,
-patient_url
+patient_url,
+registration_url
 FROM temp_patients;
